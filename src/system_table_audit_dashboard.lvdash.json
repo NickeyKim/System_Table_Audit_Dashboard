@@ -1,0 +1,4029 @@
+{
+  "datasets": [
+    {
+      "name": "df892e2a",
+      "displayName": "repeated_unauthorized_uc_data_requests",
+      "queryLines": [
+        "WITH converted AS (\n",
+        "  SELECT\n",
+        "    -- Convert event_time (UTC) → KST\n",
+        "    from_utc_timestamp(a.event_time, 'Asia/Seoul') AS event_time_kst,\n",
+        "    a.*\n",
+        "  FROM system.access.audit AS a\n",
+        "),\n",
+        "\n",
+        "failed_data_access AS (\n",
+        "  SELECT\n",
+        "    -- Use KST time for WINDOW function\n",
+        "    WINDOW(event_time_kst, '60 minutes').start AS window_start_kst,\n",
+        "    WINDOW(event_time_kst, '60 minutes').end   AS window_end_kst,\n",
+        "    a.user_identity.email,\n",
+        "    a.request_params.metastore_id,\n",
+        "\n",
+        "    IF(\n",
+        "      isnotnull(a.request_params.workspace_id), \n",
+        "      a.request_params.workspace_id, \n",
+        "      a.workspace_id\n",
+        "    ) AS workspace_id,\n",
+        "    w.workspace_name,\n",
+        "\n",
+        "    a.action_name,\n",
+        "\n",
+        "    CASE\n",
+        "      WHEN isnotnull(a.request_params.table_full_name)  THEN a.request_params.table_full_name\n",
+        "      WHEN isnotnull(a.request_params.volume_full_name) THEN a.request_params.volume_full_name\n",
+        "      WHEN isnotnull(a.request_params.name)             THEN a.request_params.name\n",
+        "      WHEN isnotnull(a.request_params.url)              THEN a.request_params.url\n",
+        "      WHEN isnotnull(a.request_params.table_url)        THEN a.request_params.table_url\n",
+        "      WHEN isnotnull(a.request_params.table_id)         THEN a.request_params.table_id\n",
+        "      WHEN isnotnull(a.request_params.volume_id)        THEN a.request_params.volume_id\n",
+        "      ELSE NULL\n",
+        "    END AS securable,\n",
+        "\n",
+        "    a.response.error_message\n",
+        "  FROM\n",
+        "    converted AS a\n",
+        "    LEFT JOIN system.access.workspaces_latest AS w\n",
+        "      ON w.workspace_id = IF(\n",
+        "        isnotnull(a.request_params.workspace_id),\n",
+        "        a.request_params.workspace_id,\n",
+        "        a.workspace_id\n",
+        "      )\n",
+        "  WHERE\n",
+        "    a.action_name IN (\n",
+        "      'generateTemporaryTableCredential',\n",
+        "      'generateTemporaryPathCredential',\n",
+        "      'generateTemporaryVolumeCredential',\n",
+        "      'deltaSharingQueryTable',\n",
+        "      'deltaSharingQueryTableChanges'\n",
+        "    )\n",
+        "    AND a.response.status_code IN (401, 403)\n",
+        "    -- KST-based 24-hour filter\n",
+        "    AND WINDOW(event_time_kst, '60 minutes').end >= from_utc_timestamp(current_timestamp(), 'Asia/Seoul') - INTERVAL 24 HOURS\n",
+        "),\n",
+        "\n",
+        "failed_data_access_agg AS (\n",
+        "  SELECT\n",
+        "    window_start_kst,\n",
+        "    window_end_kst,\n",
+        "    email,\n",
+        "    metastore_id,\n",
+        "    workspace_id,\n",
+        "    workspace_name,\n",
+        "    collect_set(action_name)    AS action_names,\n",
+        "    collect_set(securable)      AS securables,\n",
+        "    collect_set(error_message)  AS errors,\n",
+        "    count(*)                    AS total\n",
+        "  FROM\n",
+        "    failed_data_access\n",
+        "  GROUP BY\n",
+        "    1, 2, 3, 4, 5, 6\n",
+        ")\n",
+        "\n",
+        "SELECT\n",
+        "  *\n",
+        "FROM\n",
+        "  failed_data_access_agg\n",
+        "ORDER BY\n",
+        "  total DESC;"
+      ]
+    },
+    {
+      "name": "de8e61c2",
+      "displayName": "repeated_unauthorized_uc_requests",
+      "queryLines": [
+        "-- Extract failed Unity Catalog requests and attach workspace name (KST-based windows)\n",
+        "WITH converted AS (\n",
+        "  SELECT\n",
+        "    -- Convert event_time from UTC to KST\n",
+        "    from_utc_timestamp(a.event_time, 'Asia/Seoul') AS event_time_kst,\n",
+        "    a.*\n",
+        "  FROM\n",
+        "    system.access.audit AS a\n",
+        "),\n",
+        "\n",
+        "failed_requests AS (\n",
+        "  SELECT\n",
+        "    -- Use KST time for the windowing function\n",
+        "    WINDOW(event_time_kst, '60 minutes').start AS window_start_kst,\n",
+        "    WINDOW(event_time_kst, '60 minutes').end   AS window_end_kst,\n",
+        "    a.user_identity.email,\n",
+        "    a.request_params.metastore_id,\n",
+        "    -- Resolve workspace_id from either request_params or audit root field\n",
+        "    IF(\n",
+        "      isnotnull(a.request_params.workspace_id),\n",
+        "      a.request_params.workspace_id,\n",
+        "      a.workspace_id\n",
+        "    ) AS workspace_id,\n",
+        "    w.workspace_name,        -- Human-readable workspace name\n",
+        "    a.action_name,\n",
+        "    a.response.error_message\n",
+        "  FROM\n",
+        "    converted AS a\n",
+        "    -- Join to system access workspaces to resolve workspace_name\n",
+        "    LEFT JOIN system.access.workspaces_latest AS w\n",
+        "      ON w.workspace_id = IF(\n",
+        "        isnotnull(a.request_params.workspace_id),\n",
+        "        a.request_params.workspace_id,\n",
+        "        a.workspace_id\n",
+        "      )\n",
+        "  WHERE\n",
+        "    a.service_name = 'unityCatalog'\n",
+        "    AND a.response.status_code IN (401, 403)\n",
+        "    -- 24 hours window based on KST\n",
+        "    AND WINDOW(event_time_kst, '60 minutes').end >=\n",
+        "        from_utc_timestamp(current_timestamp(), 'Asia/Seoul') - INTERVAL 24 HOURS\n",
+        "),\n",
+        "\n",
+        "-- Aggregate failed requests by user, metastore, workspace, and KST time window\n",
+        "failed_requests_agg AS (\n",
+        "  SELECT\n",
+        "    window_start_kst,\n",
+        "    window_end_kst,\n",
+        "    email,\n",
+        "    metastore_id,\n",
+        "    workspace_id,\n",
+        "    workspace_name,\n",
+        "    collect_set(action_name)   AS action_names,\n",
+        "    collect_set(error_message) AS error_messages,\n",
+        "    count(*)                   AS total\n",
+        "  FROM\n",
+        "    failed_requests\n",
+        "  GROUP BY\n",
+        "    1, 2, 3, 4, 5, 6\n",
+        ")\n",
+        "\n",
+        "SELECT\n",
+        "  *\n",
+        "FROM\n",
+        "  failed_requests_agg\n",
+        "ORDER BY\n",
+        "  total DESC;"
+      ]
+    },
+    {
+      "name": "17dda088",
+      "displayName": "high_number_of_read_writes",
+      "queryLines": [
+        "-- Detect read/write patterns and attach workspace name (KST-based windows)\n",
+        "WITH converted AS (\n",
+        "  SELECT\n",
+        "    -- Convert event_time from UTC to KST\n",
+        "    from_utc_timestamp(a.event_time, 'Asia/Seoul') AS event_time_kst,\n",
+        "    a.*\n",
+        "  FROM\n",
+        "    system.access.audit AS a\n",
+        "),\n",
+        "\n",
+        "read_writes AS (\n",
+        "  SELECT\n",
+        "    -- Use KST time for the windowing function\n",
+        "    WINDOW(event_time_kst, '60 minutes').start AS window_start_kst,\n",
+        "    WINDOW(event_time_kst, '60 minutes').end   AS window_end_kst,\n",
+        "    a.user_identity.email,\n",
+        "    a.request_params.metastore_id,\n",
+        "    -- Resolve workspace_id from either request_params or audit root field\n",
+        "    IF(\n",
+        "      isnotnull(a.request_params.workspace_id),\n",
+        "      a.request_params.workspace_id,\n",
+        "      a.workspace_id\n",
+        "    ) AS workspace_id,\n",
+        "    w.workspace_name,\n",
+        "    CASE\n",
+        "      WHEN contains(a.request_params.operation, 'CREATE') THEN 'WRITE'\n",
+        "      WHEN contains(a.request_params.operation, 'WRITE')  THEN 'WRITE'\n",
+        "      WHEN contains(a.request_params.operation, 'READ')   THEN 'READ'\n",
+        "      ELSE NULL\n",
+        "    END AS operation,\n",
+        "    a.request_params.operation AS full_operation,\n",
+        "    CASE\n",
+        "      WHEN isnotnull(a.request_params.table_full_name)  THEN a.request_params.table_full_name\n",
+        "      WHEN isnotnull(a.request_params.volume_full_name) THEN a.request_params.volume_full_name\n",
+        "      WHEN isnotnull(a.request_params.url)              THEN a.request_params.url\n",
+        "      WHEN isnotnull(a.request_params.table_url)        THEN a.request_params.table_url\n",
+        "      WHEN isnotnull(a.request_params.table_id)         THEN a.request_params.table_id\n",
+        "      WHEN isnotnull(a.request_params.volume_id)        THEN a.request_params.volume_id\n",
+        "      ELSE NULL\n",
+        "    END AS securable\n",
+        "  FROM\n",
+        "    converted AS a\n",
+        "    -- Join to resolve workspace_name from workspace_id\n",
+        "    LEFT JOIN system.access.workspaces_latest AS w\n",
+        "      ON w.workspace_id = IF(\n",
+        "        isnotnull(a.request_params.workspace_id),\n",
+        "        a.request_params.workspace_id,\n",
+        "        a.workspace_id\n",
+        "      )\n",
+        "  WHERE\n",
+        "    a.action_name IN (\n",
+        "      'generateTemporaryTableCredential',\n",
+        "      'generateTemporaryPathCredential',\n",
+        "      'generateTemporaryVolumeCredential'\n",
+        "    )\n",
+        "    -- KST-based 24-hour filter\n",
+        "    --AND WINDOW(event_time_kst, '60 minutes').end >=\n",
+        "    --    from_utc_timestamp(current_timestamp(), 'Asia/Seoul') - INTERVAL 24 HOURS\n",
+        "),\n",
+        "\n",
+        "read_writes_agg AS (\n",
+        "  SELECT\n",
+        "    window_start_kst,\n",
+        "    window_end_kst,\n",
+        "    email,\n",
+        "    metastore_id,\n",
+        "    workspace_id,\n",
+        "    workspace_name,\n",
+        "    collect_set(operation)      AS operations,\n",
+        "    collect_set(securable)\n",
+        "      FILTER (WHERE operation = 'READ')  AS read_securables,\n",
+        "    collect_set(securable)\n",
+        "      FILTER (WHERE operation = 'WRITE') AS write_securables,\n",
+        "    count(DISTINCT securable)\n",
+        "      FILTER (WHERE operation = 'READ')  AS num_reads,\n",
+        "    count(DISTINCT securable)\n",
+        "      FILTER (WHERE operation = 'WRITE') AS num_writes,\n",
+        "    count(DISTINCT operation, securable) AS total_read_writes\n",
+        "  FROM\n",
+        "    read_writes\n",
+        "  GROUP BY\n",
+        "    1, 2, 3, 4, 5, 6\n",
+        "),\n",
+        "\n",
+        "read_writes_high AS (\n",
+        "  SELECT\n",
+        "    window_start_kst,\n",
+        "    window_end_kst,\n",
+        "    email,\n",
+        "    metastore_id,\n",
+        "    workspace_id,\n",
+        "    workspace_name,\n",
+        "    operations,\n",
+        "    read_securables,\n",
+        "    write_securables,\n",
+        "    -- Locations written but never read within the same KST window/user/metastore/workspace\n",
+        "    array_except(write_securables, read_securables) AS writes_to_different_locations,\n",
+        "    num_reads,\n",
+        "    num_writes,\n",
+        "    size(array_except(write_securables, read_securables)) AS num_writes_to_different_locations,\n",
+        "    total_read_writes\n",
+        "  FROM\n",
+        "    read_writes_agg\n",
+        ")\n",
+        "\n",
+        "SELECT\n",
+        "  *\n",
+        "FROM\n",
+        "  read_writes_high\n",
+        "-- WHERE\n",
+        "--   num_reads > 20\n",
+        "--   AND num_writes > 20\n",
+        "--   AND num_writes_to_different_locations > 0\n",
+        "ORDER BY\n",
+        "  num_writes_to_different_locations DESC;"
+      ]
+    },
+    {
+      "name": "a005dbd1",
+      "displayName": "unauthorized_uc_requests",
+      "queryLines": [
+        "-- Long-term Unity Catalog requests (KST-based daily aggregation)\n",
+        "WITH converted AS (\n",
+        "  SELECT\n",
+        "    -- Convert UTC event_time to KST\n",
+        "    from_utc_timestamp(a.event_time, 'Asia/Seoul') AS event_time_kst,\n",
+        "    a.*\n",
+        "  FROM\n",
+        "    system.access.audit AS a\n",
+        ")\n",
+        "\n",
+        "SELECT\n",
+        "  -- KST-based date\n",
+        "  CAST(c.event_time_kst AS DATE) AS event_date_kst,\n",
+        "  IFNULL(c.user_identity.email, c.request_params.user) AS email,\n",
+        "\n",
+        "  -- Resolve workspace_id (request_params > root-level)\n",
+        "  IF(\n",
+        "    isnotnull(c.request_params.workspace_id),\n",
+        "    c.request_params.workspace_id,\n",
+        "    c.workspace_id\n",
+        "  ) AS workspace_id,\n",
+        "  w.workspace_name,   -- Human-readable workspace name\n",
+        "\n",
+        "  c.action_name,\n",
+        "\n",
+        "  -- Total number of Unity Catalog requests\n",
+        "  COUNT(*) AS total_uc_requests,\n",
+        "\n",
+        "  -- Number of failed Unity Catalog requests (401/403)\n",
+        "  COUNT(*) FILTER (WHERE c.response.status_code IN (401, 403)) AS failed_uc_requests\n",
+        "\n",
+        "FROM\n",
+        "  converted AS c\n",
+        "  LEFT JOIN system.access.workspaces_latest AS w\n",
+        "    ON w.workspace_id = IF(\n",
+        "      isnotnull(c.request_params.workspace_id),\n",
+        "      c.request_params.workspace_id,\n",
+        "      c.workspace_id\n",
+        "    )\n",
+        "\n",
+        "WHERE\n",
+        "  c.service_name = 'unityCatalog'\n",
+        "--  AND CAST(c.event_time_kst AS DATE) >=\n",
+        "--      CAST(from_utc_timestamp(current_date(), 'Asia/Seoul') AS DATE) - INTERVAL 90 DAYS\n",
+        "\n",
+        "GROUP BY\n",
+        "  1, 2, 3, 4, 5\n",
+        "Having COUNT(*) FILTER (WHERE c.response.status_code IN (401, 403)) >0\n",
+        "ORDER BY\n",
+        "  event_date_kst DESC,\n",
+        "  total_uc_requests DESC;"
+      ]
+    },
+    {
+      "name": "2934c03a",
+      "displayName": "unauthorized_uc_data_requests_last_90_days",
+      "queryLines": [
+        "-- Aggregate failed data access attempts with KST event_date\n",
+        "WITH converted AS (\n",
+        "  SELECT\n",
+        "    -- Convert UTC event_time → KST timestamp\n",
+        "    from_utc_timestamp(a.event_time, 'Asia/Seoul') AS event_time_kst,\n",
+        "    a.*\n",
+        "  FROM\n",
+        "    system.access.audit AS a\n",
+        ")\n",
+        "\n",
+        "SELECT\n",
+        "  CAST(event_time_kst AS DATE) AS event_date_kst,  -- KST-based date\n",
+        "  IFNULL(a.user_identity.email, a.request_params.user) AS email,\n",
+        "\n",
+        "  -- Resolve workspace_id (request_params > root-level)\n",
+        "  IF(\n",
+        "    isnotnull(a.request_params.workspace_id),\n",
+        "    a.request_params.workspace_id,\n",
+        "    a.workspace_id\n",
+        "  ) AS workspace_id,\n",
+        "  w.workspace_name,   -- Human-readable workspace name\n",
+        "\n",
+        "  a.action_name,\n",
+        "  COUNT(*) AS total\n",
+        "\n",
+        "FROM\n",
+        "  converted AS a\n",
+        "\n",
+        "  -- Join workspace metadata\n",
+        "  LEFT JOIN system.access.workspaces_latest AS w\n",
+        "    ON w.workspace_id = IF(\n",
+        "      isnotnull(a.request_params.workspace_id),\n",
+        "      a.request_params.workspace_id,\n",
+        "      a.workspace_id\n",
+        "    )\n",
+        "\n",
+        "WHERE\n",
+        "  a.action_name IN (\n",
+        "    'generateTemporaryTableCredential',\n",
+        "    'generateTemporaryPathCredential',\n",
+        "    'generateTemporaryVolumeCredential',\n",
+        "    'deltaSharingQueryTable',\n",
+        "    'deltaSharingQueryTableChanges'\n",
+        "  )\n",
+        "  AND a.response.status_code IN (401, 403)\n",
+        "\n",
+        "  -- KST-based 90-day range filter\n",
+        "  --AND CAST(event_time_kst AS DATE) >= \n",
+        "  --    CAST(from_utc_timestamp(current_date(), 'Asia/Seoul') AS DATE) - INTERVAL 90 DAYS\n",
+        "\n",
+        "GROUP BY\n",
+        "  1, 2, 3, 4, 5\n",
+        "\n",
+        "ORDER BY\n",
+        "  event_date_kst DESC;"
+      ]
+    },
+    {
+      "name": "c745d73b",
+      "displayName": "account_settings_changes_last_90days",
+      "queryLines": [
+        "-- Account-level setting changes with event_time converted to KST\n",
+        "WITH converted AS (\n",
+        "  SELECT\n",
+        "    from_utc_timestamp(a.event_time, 'Asia/Seoul') AS event_time_kst,\n",
+        "    a.*\n",
+        "  FROM\n",
+        "    system.access.audit AS a\n",
+        ")\n",
+        "\n",
+        "SELECT\n",
+        "  event_time_kst,                                -- KST-adjusted timestamp\n",
+        "  c.user_identity.email,\n",
+        "  c.account_id,\n",
+        "  c.request_params.settingTypeName AS setting_name,\n",
+        "  c.request_params.settingValueForAudit AS setting_value,\n",
+        "  COUNT(*) AS total\n",
+        "FROM\n",
+        "  converted AS c\n",
+        "WHERE\n",
+        "  -- 90-day filter based on KST\n",
+        "  --c.event_time_kst >= from_utc_timestamp(current_timestamp(), 'Asia/Seoul') - INTERVAL 90 DAYS\n",
+        "  --AND \n",
+        "  c.audit_level = 'ACCOUNT_LEVEL'\n",
+        "  AND c.service_name = 'accounts'\n",
+        "  AND c.action_name = 'setSetting'\n",
+        "GROUP BY\n",
+        "  1, 2, 3, 4, 5\n",
+        "ORDER BY\n",
+        "  event_time_kst DESC;"
+      ]
+    },
+    {
+      "name": "b5bb53b8",
+      "displayName": "changes_to_admin_users_last_90days",
+      "queryLines": [
+        "-- Admin / privilege changes with event_time converted to KST\n",
+        "WITH converted AS (\n",
+        "  SELECT\n",
+        "    from_utc_timestamp(a.event_time, 'Asia/Seoul') AS event_time_kst,\n",
+        "    a.*\n",
+        "  FROM\n",
+        "    system.access.audit AS a\n",
+        ")\n",
+        "\n",
+        "SELECT\n",
+        "  c.event_time_kst,\n",
+        "  -- Resolve workspace_id directly from audit record\n",
+        "  c.workspace_id,\n",
+        "  w.workspace_name,   -- Human-readable workspace name\n",
+        "  c.user_identity.email,\n",
+        "  lower(replace(c.audit_level, '_LEVEL', '')) AS account_or_workspace,\n",
+        "  c.action_name,\n",
+        "  c.request_params.targetUserName,\n",
+        "  c.request_params.targetGroupName,\n",
+        "  COUNT(*) AS total\n",
+        "FROM\n",
+        "  converted AS c\n",
+        "  -- Join with workspace metadata\n",
+        "  LEFT JOIN system.access.workspaces_latest AS w\n",
+        "    ON w.workspace_id = c.workspace_id\n",
+        "WHERE\n",
+        "  -- 24 hours filter based on KST\n",
+        "  --c.event_time_kst >= from_utc_timestamp(current_timestamp(), 'Asia/Seoul') - INTERVAL 24 HOURS\n",
+        "  --AND \n",
+        "  (\n",
+        "    c.action_name IN ('setAccountAdmin', 'changeAccountOwner', 'setAdmin', 'removeAdmin')\n",
+        "    OR (\n",
+        "      c.action_name IN ('addPrincipalToGroup', 'removePrincipalFromGroup')\n",
+        "      AND c.request_params.targetGroupName = 'admins'\n",
+        "    )\n",
+        "  )\n",
+        "GROUP BY\n",
+        "  1, 2, 3, 4, 5, 6, 7, 8\n",
+        "ORDER BY\n",
+        "  event_time_kst DESC;"
+      ]
+    },
+    {
+      "name": "ac4c6bb2",
+      "displayName": "changes_to_workspace_configuration_last_90days",
+      "queryLines": [
+        "-- List workspace configuration edits with KST-adjusted event time\n",
+        "WITH converted AS (\n",
+        "  SELECT\n",
+        "    from_utc_timestamp(a.event_time, 'Asia/Seoul') AS event_time_kst,  -- Convert UTC → KST\n",
+        "    a.*\n",
+        "  FROM\n",
+        "    system.access.audit AS a\n",
+        ")\n",
+        "\n",
+        "SELECT\n",
+        "  c.event_time_kst,\n",
+        "  c.user_identity.email,\n",
+        "  c.workspace_id,\n",
+        "  w.workspace_name,   -- Human-readable workspace name\n",
+        "  c.request_params.workspaceConfKeys,\n",
+        "  c.request_params.workspaceConfValues,\n",
+        "  COUNT(*) AS total\n",
+        "FROM\n",
+        "  converted AS c\n",
+        "  LEFT JOIN system.access.workspaces_latest AS w\n",
+        "    ON w.workspace_id = c.workspace_id\n",
+        "WHERE\n",
+        "  -- KST-based 90-day filter\n",
+        "  --c.event_time_kst >= from_utc_timestamp(current_timestamp(), 'Asia/Seoul') - INTERVAL 90 DAYS\n",
+        "  --AND \n",
+        "  c.action_name = 'workspaceConfEdit'\n",
+        "GROUP BY\n",
+        "  1, 2, 3, 4, 5, 6\n",
+        "ORDER BY\n",
+        "  event_time_kst DESC;"
+      ]
+    },
+    {
+      "name": "1229279a",
+      "displayName": "data_downloads_from_control_plane_last_90_days",
+      "queryLines": [
+        "-- Extract download-related events and attach workspace name (KST-based date)\n",
+        "WITH converted AS (\n",
+        "  SELECT\n",
+        "    from_utc_timestamp(a.event_time, 'Asia/Seoul') AS event_time_kst,  -- UTC → KST\n",
+        "    a.*\n",
+        "  FROM\n",
+        "    system.access.audit AS a\n",
+        ")\n",
+        "\n",
+        "SELECT\n",
+        "  CAST(c.event_time_kst AS DATE) AS event_date_kst,   -- KST-based date\n",
+        "  IFNULL(c.user_identity.email, c.request_params.user) AS email,\n",
+        "  c.workspace_id,\n",
+        "  w.workspace_name,   -- Human-readable workspace name\n",
+        "  c.action_name,\n",
+        "  COUNT(*) AS number_of_downloads\n",
+        "FROM\n",
+        "  converted AS c\n",
+        "  LEFT JOIN system.access.workspaces_latest AS w\n",
+        "    ON w.workspace_id = c.workspace_id\n",
+        "WHERE\n",
+        "  -- 90-day filter based on KST\n",
+        "  --CAST(c.event_time_kst AS DATE) >= \n",
+        "  --    CAST(from_utc_timestamp(current_timestamp(), 'Asia/Seoul') AS DATE) - INTERVAL 90 DAYS\n",
+        "  --AND \n",
+        "  (\n",
+        "    c.action_name IN (\n",
+        "      'downloadPreviewResults',\n",
+        "      'downloadLargeResults',\n",
+        "      'filesGet',\n",
+        "      'getModelVersionDownloadUri',\n",
+        "      'getModelVersionSignedDownloadUri'\n",
+        "    )\n",
+        "    OR (\n",
+        "      c.action_name = 'workspaceExport'\n",
+        "      AND c.request_params.workspaceExportFormat != 'SOURCE'\n",
+        "    )\n",
+        "    OR (\n",
+        "      c.action_name = 'downloadQueryResult'\n",
+        "      AND c.request_params.fileType != 'arrows'\n",
+        "    )\n",
+        "  )\n",
+        "GROUP BY\n",
+        "  1, 2, 3, 4, 5\n",
+        "ORDER BY\n",
+        "  event_date_kst DESC;"
+      ]
+    },
+    {
+      "name": "598d5b86",
+      "displayName": "databricks_access_to_customer_workspaces_last_90_days",
+      "queryLines": [
+        "-- List Databricks Access events with event_time converted to KST\n",
+        "WITH converted AS (\n",
+        "  SELECT\n",
+        "    from_utc_timestamp(a.event_time, 'Asia/Seoul') AS event_time_kst,  -- Convert to KST\n",
+        "    a.*\n",
+        "  FROM\n",
+        "    system.access.audit AS a\n",
+        ")\n",
+        "\n",
+        "SELECT\n",
+        "  c.event_time_kst,\n",
+        "  c.workspace_id,\n",
+        "  w.workspace_name,   -- Human-readable workspace name\n",
+        "  c.request_params.user,\n",
+        "  c.request_params.approver,\n",
+        "  c.request_params.duration,\n",
+        "  c.request_params.reason,\n",
+        "  COUNT(*) AS total\n",
+        "FROM\n",
+        "  converted AS c\n",
+        "  LEFT JOIN system.access.workspaces_latest AS w\n",
+        "    ON w.workspace_id = c.workspace_id\n",
+        "WHERE\n",
+        "  -- 90 days filter in KST\n",
+        "  --c.event_time_kst >= from_utc_timestamp(current_timestamp(), 'Asia/Seoul') - INTERVAL 90 DAYS\n",
+        "  --AND \n",
+        "  c.action_name = 'databricksAccess'\n",
+        "GROUP BY\n",
+        "  1, 2, 3, 4, 5, 6, 7\n",
+        "ORDER BY\n",
+        "  event_time_kst DESC;"
+      ]
+    },
+    {
+      "name": "80f9480f",
+      "displayName": "failed_login_attempts_last_90_days",
+      "queryLines": [
+        "-- Failed login events with workspace name (KST-based date)\n",
+        "WITH converted AS (\n",
+        "  SELECT\n",
+        "    -- Convert UTC → KST\n",
+        "    from_utc_timestamp(a.event_time, 'Asia/Seoul') AS event_time_kst,\n",
+        "    a.*\n",
+        "  FROM\n",
+        "    system.access.audit AS a\n",
+        ")\n",
+        "\n",
+        "SELECT\n",
+        "  CAST(c.event_time_kst AS DATE) AS event_date_kst,   -- KST-based date\n",
+        "  IFNULL(c.user_identity.email, c.request_params.user) AS email,\n",
+        "  c.workspace_id,\n",
+        "  w.workspace_name,   -- Human-readable workspace name\n",
+        "  c.action_name,\n",
+        "  COUNT(*) AS num_failed_logins\n",
+        "FROM\n",
+        "  converted AS c\n",
+        "  LEFT JOIN system.access.workspaces_latest AS w\n",
+        "    ON w.workspace_id = c.workspace_id\n",
+        "WHERE\n",
+        "  -- KST-based 90-day filter\n",
+        "  --CAST(c.event_time_kst AS DATE) >=\n",
+        "      --CAST(from_utc_timestamp(current_timestamp(), 'Asia/Seoul') AS DATE) - INTERVAL 90 DAYS\n",
+        "  --AND \n",
+        "  c.action_name IN (\n",
+        "    'aadBrowserLogin',\n",
+        "    'aadTokenLogin',\n",
+        "    'certLogin',\n",
+        "    'jwtLogin',\n",
+        "    'login',\n",
+        "    'oidcBrowserLogin',\n",
+        "    'samlLogin',\n",
+        "    'tokenLogin'\n",
+        "  )\n",
+        "  AND c.response.status_code IN (401, 403)\n",
+        "GROUP BY\n",
+        "  1, 2, 3, 4, 5\n",
+        "ORDER BY\n",
+        "  event_date_kst DESC;"
+      ]
+    },
+    {
+      "name": "2d71cd61",
+      "displayName": "ip_access_list_failures_last_90_days",
+      "queryLines": [
+        "-- IP access control failures with workspace name (KST-based date)\n",
+        "WITH converted AS (\n",
+        "  SELECT\n",
+        "    from_utc_timestamp(a.event_time, 'Asia/Seoul') AS event_time_kst,  -- Convert UTC → KST\n",
+        "    a.*\n",
+        "  FROM\n",
+        "    system.access.audit AS a\n",
+        ")\n",
+        "\n",
+        "SELECT\n",
+        "  CAST(c.event_time_kst AS DATE) AS event_date_kst,  -- KST-based date\n",
+        "  c.workspace_id,\n",
+        "  w.workspace_name,          -- Human-readable workspace name\n",
+        "  c.source_ip_address,\n",
+        "  COUNT(*) AS number_of_failures\n",
+        "FROM\n",
+        "  converted AS c\n",
+        "  LEFT JOIN system.access.workspaces_latest AS w\n",
+        "    ON w.workspace_id = c.workspace_id\n",
+        "WHERE\n",
+        "  -- KST-based 90-day filter\n",
+        "  --CAST(c.event_time_kst AS DATE) >=\n",
+        "  --    CAST(from_utc_timestamp(current_timestamp(), 'Asia/Seoul') AS DATE) - INTERVAL 90 DAYS\n",
+        "  --AND \n",
+        "  c.action_name IN ('IpAccessDenied', 'accountIpAclsValidationFailed')\n",
+        "GROUP BY\n",
+        "  1, 2, 3, 4\n",
+        "ORDER BY\n",
+        "  event_date_kst DESC;"
+      ]
+    },
+    {
+      "name": "7b003511",
+      "displayName": "potential_privilege_escalation_last_90_days",
+      "queryLines": [
+        "-- Permission-related changes with workspace name (KST-based date)\n",
+        "WITH converted AS (\n",
+        "  SELECT\n",
+        "    from_utc_timestamp(a.event_time, 'Asia/Seoul') AS event_time_kst,  -- Convert to KST\n",
+        "    a.*\n",
+        "  FROM\n",
+        "    system.access.audit AS a\n",
+        ")\n",
+        "\n",
+        "SELECT\n",
+        "  CAST(c.event_time_kst AS DATE) AS event_date_kst,  -- KST-based date\n",
+        "  c.user_identity.email,\n",
+        "\n",
+        "  -- Resolve workspace_id (request_params > root-level)\n",
+        "  IF(\n",
+        "    isnotnull(c.request_params.workspace_id),\n",
+        "    c.request_params.workspace_id,\n",
+        "    c.workspace_id\n",
+        "  ) AS workspace_id,\n",
+        "\n",
+        "  w.workspace_name,   -- Human-readable workspace name\n",
+        "  c.service_name,\n",
+        "  c.action_name,\n",
+        "  COUNT(*) AS num_permissions_changes\n",
+        "FROM\n",
+        "  converted AS c\n",
+        "  LEFT JOIN system.access.workspaces_latest AS w\n",
+        "    ON w.workspace_id = IF(\n",
+        "      isnotnull(c.request_params.workspace_id),\n",
+        "      c.request_params.workspace_id,\n",
+        "      c.workspace_id\n",
+        "    )\n",
+        "WHERE\n",
+        "  -- KST-based 90-day filter\n",
+        "  --CAST(c.event_time_kst AS DATE) >=\n",
+        "      --CAST(from_utc_timestamp(current_timestamp(), 'Asia/Seoul') AS DATE) - INTERVAL 90 DAYS\n",
+        "\n",
+        "  --AND \n",
+        "  c.action_name IN (\n",
+        "    'addPrincipalToGroup',\n",
+        "    'changeDatabricksSqlAcl',\n",
+        "    'changeDatabricksWorkspaceAcl',\n",
+        "    'changeDbTokenAcl',\n",
+        "    'changePasswordAcl',\n",
+        "    'changeServicePrincipalAcls',\n",
+        "    'generateDbToken',\n",
+        "    'setAdmin',\n",
+        "    'changeClusterAcl',\n",
+        "    'changeClusterPolicyAcl',\n",
+        "    'changeWarehouseAcls',\n",
+        "    'changePermissions',\n",
+        "    'transferObjectOwnership',\n",
+        "    'changePipelineAcls',\n",
+        "    'changeFeatureTableAcl',\n",
+        "    'addPrincipalToGroup',\n",
+        "    'changeIamRoleAcl',\n",
+        "    'changeInstancePoolAcl',\n",
+        "    'changeJobAcl',\n",
+        "    'resetJobAcl',\n",
+        "    'changeRegisteredModelAcl',\n",
+        "    'changeInferenceEndpointAcl',\n",
+        "    'putAcl',\n",
+        "    'changeSecurableOwner',\n",
+        "    'grantPermission',\n",
+        "    'changeWorkspaceAcl',\n",
+        "    'updateRoleAssignment',\n",
+        "    'setAccountAdmin',\n",
+        "    'changeAccountOwner',\n",
+        "    'updatePermissions',\n",
+        "    'updateSharePermissions'\n",
+        "  )\n",
+        "  AND c.user_identity.email NOT IN ('System-User')\n",
+        "GROUP BY\n",
+        "  1, 2, 3, 4, 5, 6\n",
+        "ORDER BY\n",
+        "  event_date_kst DESC;"
+      ]
+    },
+    {
+      "name": "6ec2921b",
+      "displayName": "repeated_failed_login_attempts",
+      "queryLines": [
+        "-- Detect failed login patterns and attach workspace name (KST-based windows)\n",
+        "WITH converted AS (\n",
+        "  SELECT\n",
+        "    from_utc_timestamp(a.event_time, 'Asia/Seoul') AS event_time_kst,  -- Convert UTC → KST\n",
+        "    a.*\n",
+        "  FROM\n",
+        "    system.access.audit AS a\n",
+        ")\n",
+        "\n",
+        "SELECT\n",
+        "  -- Use KST-based window for aggregation\n",
+        "  WINDOW(c.event_time_kst, '60 minutes').start AS window_start_kst,\n",
+        "  WINDOW(c.event_time_kst, '60 minutes').end   AS window_end_kst,\n",
+        "  IFNULL(c.user_identity.email, c.request_params.user) AS email,\n",
+        "\n",
+        "  -- Resolve workspace_id (request_params > root-level)\n",
+        "  IF(\n",
+        "    isnotnull(c.request_params.workspace_id),\n",
+        "    c.request_params.workspace_id,\n",
+        "    c.workspace_id\n",
+        "  ) AS workspace_id,\n",
+        "  w.workspace_name,   -- Human-readable workspace name\n",
+        "\n",
+        "  collect_set(c.action_name)            AS action_names,\n",
+        "  collect_set(c.response.error_message) AS error_messages,\n",
+        "  collect_set(c.response.status_code)   AS response_codes,\n",
+        "  COUNT(*)                              AS total\n",
+        "FROM\n",
+        "  converted AS c\n",
+        "  -- Join to resolve workspace_name from workspace_id\n",
+        "  LEFT JOIN system.access.workspaces_latest AS w\n",
+        "    ON w.workspace_id = IF(\n",
+        "      isnotnull(c.request_params.workspace_id),\n",
+        "      c.request_params.workspace_id,\n",
+        "      c.workspace_id\n",
+        "    )\n",
+        "WHERE\n",
+        "  c.action_name IN (\n",
+        "    'aadBrowserLogin',\n",
+        "    'aadTokenLogin',\n",
+        "    'certLogin',\n",
+        "    'jwtLogin',\n",
+        "    'login',\n",
+        "    'oidcBrowserLogin',\n",
+        "    'samlLogin',\n",
+        "    'tokenLogin'\n",
+        "  )\n",
+        "  AND c.response.status_code IN (401, 403)\n",
+        "  -- 24 hours filter based on KST\n",
+        "  --AND WINDOW(c.event_time_kst, '60 minutes').end >=\n",
+        "  --    from_utc_timestamp(current_timestamp(), 'Asia/Seoul') - INTERVAL 24 HOURS\n",
+        "GROUP BY\n",
+        "  1, 2, 3, 4, 5\n",
+        "ORDER BY\n",
+        "  total DESC;"
+      ]
+    }
+  ],
+  "pages": [
+    {
+      "name": "656801bf",
+      "displayName": "UC &Data Access",
+      "layout": [
+        {
+          "widget": {
+            "name": "high-number-of-reads-writes",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "17dda088",
+                  "fields": [
+                    {
+                      "name": "workspace_name",
+                      "expression": "`workspace_name`"
+                    },
+                    {
+                      "name": "hourly(window_end_kst)",
+                      "expression": "DATE_TRUNC(\"HOUR\", `window_end_kst`)"
+                    },
+                    {
+                      "name": "sum(total_read_writes)",
+                      "expression": "SUM(`total_read_writes`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "hourly(window_end_kst)",
+                  "scale": {
+                    "type": "temporal"
+                  }
+                },
+                "y": {
+                  "fieldName": "sum(total_read_writes)",
+                  "scale": {
+                    "type": "quantitative"
+                  }
+                },
+                "color": {
+                  "fieldName": "workspace_name",
+                  "scale": {
+                    "type": "categorical"
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "많은 읽기 & 쓰기 횟수(1시간 단위) (High number of Reads & Writes(Hourly))"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 16,
+            "width": 3,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "unauthorized-data-requests-over-time-1",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "2934c03a",
+                  "fields": [
+                    {
+                      "name": "workspace_name",
+                      "expression": "`workspace_name`"
+                    },
+                    {
+                      "name": "daily(event_date_kst)",
+                      "expression": "DATE_TRUNC(\"DAY\", `event_date_kst`)"
+                    },
+                    {
+                      "name": "sum(total)",
+                      "expression": "SUM(`total`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "daily(event_date_kst)",
+                  "scale": {
+                    "type": "temporal"
+                  }
+                },
+                "y": {
+                  "fieldName": "sum(total)",
+                  "scale": {
+                    "type": "quantitative"
+                  }
+                },
+                "color": {
+                  "fieldName": "workspace_name",
+                  "scale": {
+                    "type": "categorical"
+                  }
+                }
+              },
+              "frame": {
+                "title": "기간별 실패한 데이터 요청 (Failed Data Requests Over Time)\n",
+                "showTitle": true
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 10,
+            "width": 3,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "unauthorized-data-requests-details",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "2934c03a",
+                  "fields": [
+                    {
+                      "name": "event_date_kst",
+                      "expression": "`event_date_kst`"
+                    },
+                    {
+                      "name": "email",
+                      "expression": "`email`"
+                    },
+                    {
+                      "name": "workspace_name",
+                      "expression": "`workspace_name`"
+                    },
+                    {
+                      "name": "action_name",
+                      "expression": "`action_name`"
+                    },
+                    {
+                      "name": "total",
+                      "expression": "`total`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 1,
+              "widgetType": "table",
+              "encodings": {
+                "columns": [
+                  {
+                    "fieldName": "event_date_kst",
+                    "dateTimeFormat": "YYYY/MM/DD",
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "imageUrlTemplate": "{{ @ }}",
+                    "imageTitleTemplate": "{{ @ }}",
+                    "imageWidth": "",
+                    "imageHeight": "",
+                    "linkUrlTemplate": "{{ @ }}",
+                    "linkTextTemplate": "{{ @ }}",
+                    "linkTitleTemplate": "{{ @ }}",
+                    "linkOpenInNewTab": true,
+                    "type": "date",
+                    "displayAs": "datetime",
+                    "visible": true,
+                    "order": 100000,
+                    "title": "event_date_kst",
+                    "allowSearch": false,
+                    "alignContent": "right",
+                    "allowHTML": false,
+                    "highlightLinks": false,
+                    "useMonospaceFont": false,
+                    "preserveWhitespace": false
+                  },
+                  {
+                    "fieldName": "email",
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "imageUrlTemplate": "{{ @ }}",
+                    "imageTitleTemplate": "{{ @ }}",
+                    "imageWidth": "",
+                    "imageHeight": "",
+                    "linkUrlTemplate": "{{ @ }}",
+                    "linkTextTemplate": "{{ @ }}",
+                    "linkTitleTemplate": "{{ @ }}",
+                    "linkOpenInNewTab": true,
+                    "type": "string",
+                    "displayAs": "string",
+                    "visible": true,
+                    "order": 100001,
+                    "title": "email",
+                    "allowSearch": false,
+                    "alignContent": "left",
+                    "allowHTML": false,
+                    "highlightLinks": false,
+                    "useMonospaceFont": false,
+                    "preserveWhitespace": false
+                  },
+                  {
+                    "fieldName": "workspace_name",
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "imageUrlTemplate": "{{ @ }}",
+                    "imageTitleTemplate": "{{ @ }}",
+                    "imageWidth": "",
+                    "imageHeight": "",
+                    "linkUrlTemplate": "{{ @ }}",
+                    "linkTextTemplate": "{{ @ }}",
+                    "linkTitleTemplate": "{{ @ }}",
+                    "linkOpenInNewTab": true,
+                    "type": "string",
+                    "displayAs": "string",
+                    "visible": true,
+                    "order": 100003,
+                    "title": "workspace_name",
+                    "allowSearch": false,
+                    "alignContent": "left",
+                    "allowHTML": false,
+                    "highlightLinks": false,
+                    "useMonospaceFont": false,
+                    "preserveWhitespace": false
+                  },
+                  {
+                    "fieldName": "action_name",
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "imageUrlTemplate": "{{ @ }}",
+                    "imageTitleTemplate": "{{ @ }}",
+                    "imageWidth": "",
+                    "imageHeight": "",
+                    "linkUrlTemplate": "{{ @ }}",
+                    "linkTextTemplate": "{{ @ }}",
+                    "linkTitleTemplate": "{{ @ }}",
+                    "linkOpenInNewTab": true,
+                    "type": "string",
+                    "displayAs": "string",
+                    "visible": true,
+                    "order": 100004,
+                    "title": "action_name",
+                    "allowSearch": false,
+                    "alignContent": "left",
+                    "allowHTML": false,
+                    "highlightLinks": false,
+                    "useMonospaceFont": false,
+                    "preserveWhitespace": false
+                  },
+                  {
+                    "fieldName": "total",
+                    "numberFormat": "0",
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "imageUrlTemplate": "{{ @ }}",
+                    "imageTitleTemplate": "{{ @ }}",
+                    "imageWidth": "",
+                    "imageHeight": "",
+                    "linkUrlTemplate": "{{ @ }}",
+                    "linkTextTemplate": "{{ @ }}",
+                    "linkTitleTemplate": "{{ @ }}",
+                    "linkOpenInNewTab": true,
+                    "type": "integer",
+                    "displayAs": "number",
+                    "visible": true,
+                    "order": 100005,
+                    "title": "total",
+                    "allowSearch": false,
+                    "alignContent": "right",
+                    "allowHTML": false,
+                    "highlightLinks": false,
+                    "useMonospaceFont": false,
+                    "preserveWhitespace": false
+                  }
+                ]
+              },
+              "invisibleColumns": [
+                {
+                  "booleanValues": [
+                    "false",
+                    "true"
+                  ],
+                  "imageUrlTemplate": "{{ @ }}",
+                  "imageTitleTemplate": "{{ @ }}",
+                  "imageWidth": "",
+                  "imageHeight": "",
+                  "linkUrlTemplate": "{{ @ }}",
+                  "linkTextTemplate": "{{ @ }}",
+                  "linkTitleTemplate": "{{ @ }}",
+                  "linkOpenInNewTab": true,
+                  "name": "workspace_id",
+                  "type": "string",
+                  "displayAs": "string",
+                  "order": 100002,
+                  "title": "workspace_id",
+                  "allowSearch": false,
+                  "alignContent": "left",
+                  "allowHTML": false,
+                  "highlightLinks": false,
+                  "useMonospaceFont": false,
+                  "preserveWhitespace": false
+                }
+              ],
+              "allowHTMLByDefault": false,
+              "itemsPerPage": 25,
+              "paginationSize": "default",
+              "condensed": true,
+              "withRowNumber": false,
+              "frame": {
+                "showTitle": true,
+                "title": "실패한 데이터 요청 세부사항 (Failed Data Requests in the details)"
+              }
+            }
+          },
+          "position": {
+            "x": 3,
+            "y": 10,
+            "width": 3,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "high-number-reads-writed-details",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "17dda088",
+                  "fields": [
+                    {
+                      "name": "window_start_kst",
+                      "expression": "`window_start_kst`"
+                    },
+                    {
+                      "name": "email",
+                      "expression": "`email`"
+                    },
+                    {
+                      "name": "workspace_name",
+                      "expression": "`workspace_name`"
+                    },
+                    {
+                      "name": "operations",
+                      "expression": "`operations`"
+                    },
+                    {
+                      "name": "total_read_writes",
+                      "expression": "`total_read_writes`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 1,
+              "widgetType": "table",
+              "encodings": {
+                "columns": [
+                  {
+                    "fieldName": "window_start_kst",
+                    "dateTimeFormat": "YYYY/MM/DD HH:mm:ss.SSS",
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "imageUrlTemplate": "{{ @ }}",
+                    "imageTitleTemplate": "{{ @ }}",
+                    "imageWidth": "",
+                    "imageHeight": "",
+                    "linkUrlTemplate": "{{ @ }}",
+                    "linkTextTemplate": "{{ @ }}",
+                    "linkTitleTemplate": "{{ @ }}",
+                    "linkOpenInNewTab": true,
+                    "type": "datetime",
+                    "displayAs": "datetime",
+                    "visible": true,
+                    "order": 100000,
+                    "title": "window_start_kst",
+                    "allowSearch": false,
+                    "alignContent": "right",
+                    "allowHTML": false,
+                    "highlightLinks": false,
+                    "useMonospaceFont": false,
+                    "preserveWhitespace": false
+                  },
+                  {
+                    "fieldName": "email",
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "imageUrlTemplate": "{{ @ }}",
+                    "imageTitleTemplate": "{{ @ }}",
+                    "imageWidth": "",
+                    "imageHeight": "",
+                    "linkUrlTemplate": "{{ @ }}",
+                    "linkTextTemplate": "{{ @ }}",
+                    "linkTitleTemplate": "{{ @ }}",
+                    "linkOpenInNewTab": true,
+                    "type": "string",
+                    "displayAs": "string",
+                    "visible": true,
+                    "order": 100002,
+                    "title": "email",
+                    "allowSearch": false,
+                    "alignContent": "left",
+                    "allowHTML": false,
+                    "highlightLinks": false,
+                    "useMonospaceFont": false,
+                    "preserveWhitespace": false
+                  },
+                  {
+                    "fieldName": "workspace_name",
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "imageUrlTemplate": "{{ @ }}",
+                    "imageTitleTemplate": "{{ @ }}",
+                    "imageWidth": "",
+                    "imageHeight": "",
+                    "linkUrlTemplate": "{{ @ }}",
+                    "linkTextTemplate": "{{ @ }}",
+                    "linkTitleTemplate": "{{ @ }}",
+                    "linkOpenInNewTab": true,
+                    "type": "string",
+                    "displayAs": "string",
+                    "visible": true,
+                    "order": 100005,
+                    "title": "workspace_name",
+                    "allowSearch": false,
+                    "alignContent": "left",
+                    "allowHTML": false,
+                    "highlightLinks": false,
+                    "useMonospaceFont": false,
+                    "preserveWhitespace": false
+                  },
+                  {
+                    "fieldName": "operations",
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "imageUrlTemplate": "{{ @ }}",
+                    "imageTitleTemplate": "{{ @ }}",
+                    "imageWidth": "",
+                    "imageHeight": "",
+                    "linkUrlTemplate": "{{ @ }}",
+                    "linkTextTemplate": "{{ @ }}",
+                    "linkTitleTemplate": "{{ @ }}",
+                    "linkOpenInNewTab": true,
+                    "type": "complex",
+                    "displayAs": "json",
+                    "visible": true,
+                    "order": 100006,
+                    "title": "operations",
+                    "allowSearch": false,
+                    "alignContent": "left",
+                    "allowHTML": false,
+                    "highlightLinks": false,
+                    "useMonospaceFont": false,
+                    "preserveWhitespace": false
+                  },
+                  {
+                    "fieldName": "total_read_writes",
+                    "numberFormat": "0",
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "imageUrlTemplate": "{{ @ }}",
+                    "imageTitleTemplate": "{{ @ }}",
+                    "imageWidth": "",
+                    "imageHeight": "",
+                    "linkUrlTemplate": "{{ @ }}",
+                    "linkTextTemplate": "{{ @ }}",
+                    "linkTitleTemplate": "{{ @ }}",
+                    "linkOpenInNewTab": true,
+                    "type": "integer",
+                    "displayAs": "number",
+                    "visible": true,
+                    "order": 100013,
+                    "title": "total_read_writes",
+                    "allowSearch": false,
+                    "alignContent": "right",
+                    "allowHTML": false,
+                    "highlightLinks": false,
+                    "useMonospaceFont": false,
+                    "preserveWhitespace": false
+                  }
+                ]
+              },
+              "invisibleColumns": [
+                {
+                  "dateTimeFormat": "DD/MM/YYYY HH:mm:ss.SSS",
+                  "booleanValues": [
+                    "false",
+                    "true"
+                  ],
+                  "imageUrlTemplate": "{{ @ }}",
+                  "imageTitleTemplate": "{{ @ }}",
+                  "imageWidth": "",
+                  "imageHeight": "",
+                  "linkUrlTemplate": "{{ @ }}",
+                  "linkTextTemplate": "{{ @ }}",
+                  "linkTitleTemplate": "{{ @ }}",
+                  "linkOpenInNewTab": true,
+                  "name": "window_end_kst",
+                  "type": "datetime",
+                  "displayAs": "datetime",
+                  "order": 100001,
+                  "title": "window_end_kst",
+                  "allowSearch": false,
+                  "alignContent": "right",
+                  "allowHTML": false,
+                  "highlightLinks": false,
+                  "useMonospaceFont": false,
+                  "preserveWhitespace": false
+                },
+                {
+                  "booleanValues": [
+                    "false",
+                    "true"
+                  ],
+                  "imageUrlTemplate": "{{ @ }}",
+                  "imageTitleTemplate": "{{ @ }}",
+                  "imageWidth": "",
+                  "imageHeight": "",
+                  "linkUrlTemplate": "{{ @ }}",
+                  "linkTextTemplate": "{{ @ }}",
+                  "linkTitleTemplate": "{{ @ }}",
+                  "linkOpenInNewTab": true,
+                  "name": "metastore_id",
+                  "type": "string",
+                  "displayAs": "string",
+                  "order": 100003,
+                  "title": "metastore_id",
+                  "allowSearch": false,
+                  "alignContent": "left",
+                  "allowHTML": false,
+                  "highlightLinks": false,
+                  "useMonospaceFont": false,
+                  "preserveWhitespace": false
+                },
+                {
+                  "booleanValues": [
+                    "false",
+                    "true"
+                  ],
+                  "imageUrlTemplate": "{{ @ }}",
+                  "imageTitleTemplate": "{{ @ }}",
+                  "imageWidth": "",
+                  "imageHeight": "",
+                  "linkUrlTemplate": "{{ @ }}",
+                  "linkTextTemplate": "{{ @ }}",
+                  "linkTitleTemplate": "{{ @ }}",
+                  "linkOpenInNewTab": true,
+                  "name": "workspace_id",
+                  "type": "string",
+                  "displayAs": "string",
+                  "order": 100004,
+                  "title": "workspace_id",
+                  "allowSearch": false,
+                  "alignContent": "left",
+                  "allowHTML": false,
+                  "highlightLinks": false,
+                  "useMonospaceFont": false,
+                  "preserveWhitespace": false
+                },
+                {
+                  "booleanValues": [
+                    "false",
+                    "true"
+                  ],
+                  "imageUrlTemplate": "{{ @ }}",
+                  "imageTitleTemplate": "{{ @ }}",
+                  "imageWidth": "",
+                  "imageHeight": "",
+                  "linkUrlTemplate": "{{ @ }}",
+                  "linkTextTemplate": "{{ @ }}",
+                  "linkTitleTemplate": "{{ @ }}",
+                  "linkOpenInNewTab": true,
+                  "name": "read_securables",
+                  "type": "complex",
+                  "displayAs": "json",
+                  "order": 100007,
+                  "title": "read_securables",
+                  "allowSearch": false,
+                  "alignContent": "left",
+                  "allowHTML": false,
+                  "highlightLinks": false,
+                  "useMonospaceFont": false,
+                  "preserveWhitespace": false
+                },
+                {
+                  "booleanValues": [
+                    "false",
+                    "true"
+                  ],
+                  "imageUrlTemplate": "{{ @ }}",
+                  "imageTitleTemplate": "{{ @ }}",
+                  "imageWidth": "",
+                  "imageHeight": "",
+                  "linkUrlTemplate": "{{ @ }}",
+                  "linkTextTemplate": "{{ @ }}",
+                  "linkTitleTemplate": "{{ @ }}",
+                  "linkOpenInNewTab": true,
+                  "name": "write_securables",
+                  "type": "complex",
+                  "displayAs": "json",
+                  "order": 100008,
+                  "title": "write_securables",
+                  "allowSearch": false,
+                  "alignContent": "left",
+                  "allowHTML": false,
+                  "highlightLinks": false,
+                  "useMonospaceFont": false,
+                  "preserveWhitespace": false
+                },
+                {
+                  "booleanValues": [
+                    "false",
+                    "true"
+                  ],
+                  "imageUrlTemplate": "{{ @ }}",
+                  "imageTitleTemplate": "{{ @ }}",
+                  "imageWidth": "",
+                  "imageHeight": "",
+                  "linkUrlTemplate": "{{ @ }}",
+                  "linkTextTemplate": "{{ @ }}",
+                  "linkTitleTemplate": "{{ @ }}",
+                  "linkOpenInNewTab": true,
+                  "name": "writes_to_different_locations",
+                  "type": "complex",
+                  "displayAs": "json",
+                  "order": 100009,
+                  "title": "writes_to_different_locations",
+                  "allowSearch": false,
+                  "alignContent": "left",
+                  "allowHTML": false,
+                  "highlightLinks": false,
+                  "useMonospaceFont": false,
+                  "preserveWhitespace": false
+                },
+                {
+                  "numberFormat": "0",
+                  "booleanValues": [
+                    "false",
+                    "true"
+                  ],
+                  "imageUrlTemplate": "{{ @ }}",
+                  "imageTitleTemplate": "{{ @ }}",
+                  "imageWidth": "",
+                  "imageHeight": "",
+                  "linkUrlTemplate": "{{ @ }}",
+                  "linkTextTemplate": "{{ @ }}",
+                  "linkTitleTemplate": "{{ @ }}",
+                  "linkOpenInNewTab": true,
+                  "name": "num_reads",
+                  "type": "integer",
+                  "displayAs": "number",
+                  "order": 100010,
+                  "title": "num_reads",
+                  "allowSearch": false,
+                  "alignContent": "right",
+                  "allowHTML": false,
+                  "highlightLinks": false,
+                  "useMonospaceFont": false,
+                  "preserveWhitespace": false
+                },
+                {
+                  "numberFormat": "0",
+                  "booleanValues": [
+                    "false",
+                    "true"
+                  ],
+                  "imageUrlTemplate": "{{ @ }}",
+                  "imageTitleTemplate": "{{ @ }}",
+                  "imageWidth": "",
+                  "imageHeight": "",
+                  "linkUrlTemplate": "{{ @ }}",
+                  "linkTextTemplate": "{{ @ }}",
+                  "linkTitleTemplate": "{{ @ }}",
+                  "linkOpenInNewTab": true,
+                  "name": "num_writes",
+                  "type": "integer",
+                  "displayAs": "number",
+                  "order": 100011,
+                  "title": "num_writes",
+                  "allowSearch": false,
+                  "alignContent": "right",
+                  "allowHTML": false,
+                  "highlightLinks": false,
+                  "useMonospaceFont": false,
+                  "preserveWhitespace": false
+                },
+                {
+                  "numberFormat": "0",
+                  "booleanValues": [
+                    "false",
+                    "true"
+                  ],
+                  "imageUrlTemplate": "{{ @ }}",
+                  "imageTitleTemplate": "{{ @ }}",
+                  "imageWidth": "",
+                  "imageHeight": "",
+                  "linkUrlTemplate": "{{ @ }}",
+                  "linkTextTemplate": "{{ @ }}",
+                  "linkTitleTemplate": "{{ @ }}",
+                  "linkOpenInNewTab": true,
+                  "name": "num_writes_to_different_locations",
+                  "type": "integer",
+                  "displayAs": "number",
+                  "order": 100012,
+                  "title": "num_writes_to_different_locations",
+                  "allowSearch": false,
+                  "alignContent": "right",
+                  "allowHTML": false,
+                  "highlightLinks": false,
+                  "useMonospaceFont": false,
+                  "preserveWhitespace": false
+                }
+              ],
+              "allowHTMLByDefault": false,
+              "itemsPerPage": 25,
+              "paginationSize": "default",
+              "condensed": true,
+              "withRowNumber": false,
+              "frame": {
+                "showTitle": true,
+                "title": "많은 읽기 & 쓰기 횟수 세부사항 (High Number of Reads & Writed in the details)"
+              }
+            }
+          },
+          "position": {
+            "x": 3,
+            "y": 16,
+            "width": 3,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "unauthorized-uc-data-requests-over-time-2",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "a005dbd1",
+                  "fields": [
+                    {
+                      "name": "workspace_name",
+                      "expression": "`workspace_name`"
+                    },
+                    {
+                      "name": "daily(event_date_kst)",
+                      "expression": "DATE_TRUNC(\"DAY\", `event_date_kst`)"
+                    },
+                    {
+                      "name": "sum(total_uc_requests)",
+                      "expression": "SUM(`total_uc_requests`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "frame": {
+                "title": "기간별 실패한 데이터 카탈로그 요청 (Failed UC Requests Over Time)",
+                "showTitle": true
+              },
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "daily(event_date_kst)",
+                  "scale": {
+                    "type": "temporal"
+                  }
+                },
+                "y": {
+                  "fieldName": "sum(total_uc_requests)",
+                  "scale": {
+                    "type": "quantitative"
+                  }
+                },
+                "color": {
+                  "fieldName": "workspace_name",
+                  "scale": {
+                    "type": "categorical"
+                  }
+                }
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 4,
+            "width": 3,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "a2cc2d39",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "a005dbd1",
+                  "fields": [
+                    {
+                      "name": "event_date_kst",
+                      "expression": "`event_date_kst`"
+                    },
+                    {
+                      "name": "email",
+                      "expression": "`email`"
+                    },
+                    {
+                      "name": "workspace_name",
+                      "expression": "`workspace_name`"
+                    },
+                    {
+                      "name": "action_name",
+                      "expression": "`action_name`"
+                    },
+                    {
+                      "name": "failed_uc_requests",
+                      "expression": "`failed_uc_requests`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "rowsPerPage": 25,
+              "displayRowNumbers": false,
+              "frame": {
+                "showTitle": true,
+                "title": "실패한 데이터카탈로그 요청 세부사항 (Failed UC Requests in the details)"
+              },
+              "widgetType": "table",
+              "encodings": {
+                "columns": [
+                  {
+                    "fieldName": "event_date_kst",
+                    "useForSearch": false,
+                    "contentAlignment": "right",
+                    "format": {
+                      "type": "moment.js",
+                      "format": "YYYY/MM/DD"
+                    },
+                    "actions": {
+                      "hover": {
+                        "type": "tooltip",
+                        "tooltipTemplate": "{{ @ }}"
+                      }
+                    }
+                  },
+                  {
+                    "fieldName": "email",
+                    "useForSearch": false,
+                    "actions": {
+                      "hover": {
+                        "type": "tooltip",
+                        "tooltipTemplate": "{{ @ }}"
+                      }
+                    }
+                  },
+                  {
+                    "fieldName": "workspace_name",
+                    "useForSearch": false,
+                    "actions": {
+                      "hover": {
+                        "type": "tooltip",
+                        "tooltipTemplate": "{{ @ }}"
+                      }
+                    }
+                  },
+                  {
+                    "fieldName": "action_name",
+                    "useForSearch": false,
+                    "actions": {
+                      "hover": {
+                        "type": "tooltip",
+                        "tooltipTemplate": "{{ @ }}"
+                      }
+                    }
+                  },
+                  {
+                    "fieldName": "failed_uc_requests",
+                    "useForSearch": false,
+                    "format": {
+                      "type": "numeral.js",
+                      "format": "0"
+                    },
+                    "actions": {
+                      "hover": {
+                        "type": "tooltip",
+                        "tooltipTemplate": "{{ @ }}"
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          },
+          "position": {
+            "x": 3,
+            "y": 4,
+            "width": 3,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "e1fbcfba",
+            "multilineTextboxSpec": {
+              "lines": [
+                "## Data Catalog and Data Access\n",
+                "\n",
+                "여기에 있는 모든 내용이 누군가의 공격이 아님을 유의해주십시오 (Please note that everything here is NOT attack from someone.)\n",
+                "\n",
+                "1. 실패한 데이터카탈로그 요청 - 실패한 데이터카탈로그 접근 활동입니다.  (Failed UC request - This is UC activity that is failed )\n",
+                "2. 실패한 데이터 요청  - 실패한 데이터 접근입니다. 예) 임시권한생성 등 (Failed Data Request -  This is data access inside US, and not authorized )\n",
+                "3. 많은 읽기 & 쓰기 횟수 - 다른 장소에 많이 데이터를 읽거나 쓰는 활동입니다. (High number of Read & Writes - This is activity to read data and write to another place)"
+              ]
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 6,
+            "height": 4
+          }
+        }
+      ],
+      "pageType": "PAGE_TYPE_CANVAS"
+    },
+    {
+      "name": "c6c2bf86",
+      "displayName": "Account & Workspace",
+      "layout": [
+        {
+          "widget": {
+            "name": "account-settings-changes-over-time",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "c745d73b",
+                  "fields": [
+                    {
+                      "name": "setting_name",
+                      "expression": "`setting_name`"
+                    },
+                    {
+                      "name": "daily(event_time_kst)",
+                      "expression": "DATE_TRUNC(\"DAY\", `event_time_kst`)"
+                    },
+                    {
+                      "name": "sum(total)",
+                      "expression": "SUM(`total`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "daily(event_time_kst)",
+                  "scale": {
+                    "type": "temporal"
+                  }
+                },
+                "y": {
+                  "fieldName": "sum(total)",
+                  "scale": {
+                    "type": "quantitative"
+                  }
+                },
+                "color": {
+                  "fieldName": "setting_name",
+                  "scale": {
+                    "type": "categorical"
+                  }
+                }
+              },
+              "frame": {
+                "title": "어카운트 설정 변경 (기간) (Account Settings Changes Over Time)",
+                "showTitle": true
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 4,
+            "width": 6,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "actions-over-time",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "b5bb53b8",
+                  "fields": [
+                    {
+                      "name": "workspace_name",
+                      "expression": "`workspace_name`"
+                    },
+                    {
+                      "name": "daily(event_time_kst)",
+                      "expression": "DATE_TRUNC(\"DAY\", `event_time_kst`)"
+                    },
+                    {
+                      "name": "sum(total)",
+                      "expression": "SUM(`total`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "daily(event_time_kst)",
+                  "scale": {
+                    "type": "temporal"
+                  }
+                },
+                "y": {
+                  "fieldName": "sum(total)",
+                  "scale": {
+                    "type": "quantitative"
+                  }
+                },
+                "color": {
+                  "fieldName": "workspace_name",
+                  "scale": {
+                    "type": "categorical"
+                  }
+                }
+              },
+              "frame": {
+                "title": "Admin 유저로의 변경 (기간) (Change to admin users Over Time)",
+                "showTitle": true,
+                "showDescription": false
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 10,
+            "width": 3,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "workspace-configuration-changes-over-time",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ac4c6bb2",
+                  "fields": [
+                    {
+                      "name": "workspace_name",
+                      "expression": "`workspace_name`"
+                    },
+                    {
+                      "name": "daily(event_time_kst)",
+                      "expression": "DATE_TRUNC(\"DAY\", `event_time_kst`)"
+                    },
+                    {
+                      "name": "sum(total)",
+                      "expression": "SUM(`total`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "daily(event_time_kst)",
+                  "scale": {
+                    "type": "temporal"
+                  }
+                },
+                "y": {
+                  "fieldName": "sum(total)",
+                  "scale": {
+                    "type": "quantitative"
+                  }
+                },
+                "color": {
+                  "fieldName": "workspace_name",
+                  "scale": {
+                    "type": "categorical"
+                  }
+                }
+              },
+              "frame": {
+                "title": "워크스페이스 설정 변경 (기간) (Workspace Configuration Changes Over Time)",
+                "showTitle": true
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 16,
+            "width": 3,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "downloads-over-time-1",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "1229279a",
+                  "fields": [
+                    {
+                      "name": "workspace_name",
+                      "expression": "`workspace_name`"
+                    },
+                    {
+                      "name": "daily(event_date_kst)",
+                      "expression": "DATE_TRUNC(\"DAY\", `event_date_kst`)"
+                    },
+                    {
+                      "name": "sum(number_of_downloads)",
+                      "expression": "SUM(`number_of_downloads`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "daily(event_date_kst)",
+                  "scale": {
+                    "type": "temporal"
+                  }
+                },
+                "y": {
+                  "fieldName": "sum(number_of_downloads)",
+                  "scale": {
+                    "type": "quantitative"
+                  }
+                },
+                "color": {
+                  "fieldName": "workspace_name",
+                  "scale": {
+                    "type": "categorical"
+                  }
+                }
+              },
+              "frame": {
+                "title": "다운로드 (기간) (Downloads Over Time)",
+                "showTitle": true
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 34,
+            "width": 3,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "failed-login-attempts-over-time",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "80f9480f",
+                  "fields": [
+                    {
+                      "name": "workspace_name",
+                      "expression": "`workspace_name`"
+                    },
+                    {
+                      "name": "daily(event_date_kst)",
+                      "expression": "DATE_TRUNC(\"DAY\", `event_date_kst`)"
+                    },
+                    {
+                      "name": "sum(num_failed_logins)",
+                      "expression": "SUM(`num_failed_logins`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "daily(event_date_kst)",
+                  "scale": {
+                    "type": "temporal"
+                  }
+                },
+                "y": {
+                  "fieldName": "sum(num_failed_logins)",
+                  "scale": {
+                    "type": "quantitative"
+                  }
+                },
+                "color": {
+                  "fieldName": "workspace_name",
+                  "scale": {
+                    "type": "categorical"
+                  }
+                }
+              },
+              "frame": {
+                "title": "실패한 로그인 시도 (기간) (Failed Login Attempts Over Time)",
+                "showTitle": true
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 22,
+            "width": 3,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "ip-access-list-failures-over-time",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "2d71cd61",
+                  "fields": [
+                    {
+                      "name": "workspace_name",
+                      "expression": "`workspace_name`"
+                    },
+                    {
+                      "name": "daily(event_date_kst)",
+                      "expression": "DATE_TRUNC(\"DAY\", `event_date_kst`)"
+                    },
+                    {
+                      "name": "sum(number_of_failures)",
+                      "expression": "SUM(`number_of_failures`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "encodings": {
+                "x": {
+                  "fieldName": "daily(event_date_kst)",
+                  "scale": {
+                    "type": "temporal"
+                  }
+                },
+                "y": {
+                  "fieldName": "sum(number_of_failures)",
+                  "scale": {
+                    "type": "quantitative"
+                  }
+                },
+                "color": {
+                  "fieldName": "workspace_name",
+                  "scale": {
+                    "type": "categorical"
+                  }
+                }
+              },
+              "frame": {
+                "title": "IP 접근 리스트 실패 (기간) (IP Access List Failures Over Time)",
+                "showTitle": true
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 28,
+            "width": 3,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "workspace-configuration-change-details",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "ac4c6bb2",
+                  "fields": [
+                    {
+                      "name": "event_time_kst",
+                      "expression": "`event_time_kst`"
+                    },
+                    {
+                      "name": "email",
+                      "expression": "`email`"
+                    },
+                    {
+                      "name": "workspace_name",
+                      "expression": "`workspace_name`"
+                    },
+                    {
+                      "name": "workspaceConfKeys",
+                      "expression": "`workspaceConfKeys`"
+                    },
+                    {
+                      "name": "workspaceConfValues",
+                      "expression": "`workspaceConfValues`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 1,
+              "widgetType": "table",
+              "encodings": {
+                "columns": [
+                  {
+                    "fieldName": "event_time_kst",
+                    "dateTimeFormat": "YYYY/MM/DD HH:mm:ss.SSS",
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "imageUrlTemplate": "{{ @ }}",
+                    "imageTitleTemplate": "{{ @ }}",
+                    "imageWidth": "",
+                    "imageHeight": "",
+                    "linkUrlTemplate": "{{ @ }}",
+                    "linkTextTemplate": "{{ @ }}",
+                    "linkTitleTemplate": "{{ @ }}",
+                    "linkOpenInNewTab": true,
+                    "type": "datetime",
+                    "displayAs": "datetime",
+                    "visible": true,
+                    "order": 100000,
+                    "title": "event_time_kst",
+                    "allowSearch": false,
+                    "alignContent": "right",
+                    "allowHTML": false,
+                    "highlightLinks": false,
+                    "useMonospaceFont": false,
+                    "preserveWhitespace": false
+                  },
+                  {
+                    "fieldName": "email",
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "imageUrlTemplate": "{{ @ }}",
+                    "imageTitleTemplate": "{{ @ }}",
+                    "imageWidth": "",
+                    "imageHeight": "",
+                    "linkUrlTemplate": "{{ @ }}",
+                    "linkTextTemplate": "{{ @ }}",
+                    "linkTitleTemplate": "{{ @ }}",
+                    "linkOpenInNewTab": true,
+                    "type": "string",
+                    "displayAs": "string",
+                    "visible": true,
+                    "order": 100001,
+                    "title": "email",
+                    "allowSearch": false,
+                    "alignContent": "left",
+                    "allowHTML": false,
+                    "highlightLinks": false,
+                    "useMonospaceFont": false,
+                    "preserveWhitespace": false
+                  },
+                  {
+                    "fieldName": "workspace_name",
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "imageUrlTemplate": "{{ @ }}",
+                    "imageTitleTemplate": "{{ @ }}",
+                    "imageWidth": "",
+                    "imageHeight": "",
+                    "linkUrlTemplate": "{{ @ }}",
+                    "linkTextTemplate": "{{ @ }}",
+                    "linkTitleTemplate": "{{ @ }}",
+                    "linkOpenInNewTab": true,
+                    "type": "string",
+                    "displayAs": "string",
+                    "visible": true,
+                    "order": 100003,
+                    "title": "workspace_name",
+                    "allowSearch": false,
+                    "alignContent": "left",
+                    "allowHTML": false,
+                    "highlightLinks": false,
+                    "useMonospaceFont": false,
+                    "preserveWhitespace": false
+                  },
+                  {
+                    "fieldName": "workspaceConfKeys",
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "imageUrlTemplate": "{{ @ }}",
+                    "imageTitleTemplate": "{{ @ }}",
+                    "imageWidth": "",
+                    "imageHeight": "",
+                    "linkUrlTemplate": "{{ @ }}",
+                    "linkTextTemplate": "{{ @ }}",
+                    "linkTitleTemplate": "{{ @ }}",
+                    "linkOpenInNewTab": true,
+                    "type": "string",
+                    "displayAs": "string",
+                    "visible": true,
+                    "order": 100004,
+                    "title": "workspaceConfKeys",
+                    "allowSearch": false,
+                    "alignContent": "left",
+                    "allowHTML": false,
+                    "highlightLinks": false,
+                    "useMonospaceFont": false,
+                    "preserveWhitespace": false
+                  },
+                  {
+                    "fieldName": "workspaceConfValues",
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "imageUrlTemplate": "{{ @ }}",
+                    "imageTitleTemplate": "{{ @ }}",
+                    "imageWidth": "",
+                    "imageHeight": "",
+                    "linkUrlTemplate": "{{ @ }}",
+                    "linkTextTemplate": "{{ @ }}",
+                    "linkTitleTemplate": "{{ @ }}",
+                    "linkOpenInNewTab": true,
+                    "type": "string",
+                    "displayAs": "string",
+                    "visible": true,
+                    "order": 100005,
+                    "title": "workspaceConfValues",
+                    "allowSearch": false,
+                    "alignContent": "left",
+                    "allowHTML": false,
+                    "highlightLinks": false,
+                    "useMonospaceFont": false,
+                    "preserveWhitespace": false
+                  }
+                ]
+              },
+              "invisibleColumns": [
+                {
+                  "booleanValues": [
+                    "false",
+                    "true"
+                  ],
+                  "imageUrlTemplate": "{{ @ }}",
+                  "imageTitleTemplate": "{{ @ }}",
+                  "imageWidth": "",
+                  "imageHeight": "",
+                  "linkUrlTemplate": "{{ @ }}",
+                  "linkTextTemplate": "{{ @ }}",
+                  "linkTitleTemplate": "{{ @ }}",
+                  "linkOpenInNewTab": true,
+                  "name": "workspace_id",
+                  "type": "string",
+                  "displayAs": "string",
+                  "order": 100002,
+                  "title": "workspace_id",
+                  "allowSearch": false,
+                  "alignContent": "left",
+                  "allowHTML": false,
+                  "highlightLinks": false,
+                  "useMonospaceFont": false,
+                  "preserveWhitespace": false
+                },
+                {
+                  "numberFormat": "0",
+                  "booleanValues": [
+                    "false",
+                    "true"
+                  ],
+                  "imageUrlTemplate": "{{ @ }}",
+                  "imageTitleTemplate": "{{ @ }}",
+                  "imageWidth": "",
+                  "imageHeight": "",
+                  "linkUrlTemplate": "{{ @ }}",
+                  "linkTextTemplate": "{{ @ }}",
+                  "linkTitleTemplate": "{{ @ }}",
+                  "linkOpenInNewTab": true,
+                  "name": "total",
+                  "type": "integer",
+                  "displayAs": "number",
+                  "order": 100006,
+                  "title": "total",
+                  "allowSearch": false,
+                  "alignContent": "right",
+                  "allowHTML": false,
+                  "highlightLinks": false,
+                  "useMonospaceFont": false,
+                  "preserveWhitespace": false
+                }
+              ],
+              "allowHTMLByDefault": false,
+              "itemsPerPage": 25,
+              "paginationSize": "default",
+              "condensed": true,
+              "withRowNumber": false,
+              "frame": {
+                "showTitle": true,
+                "title": "워크스페이스 설정 변경 세부사항 (Workspace configuration change in the details)"
+              }
+            }
+          },
+          "position": {
+            "x": 3,
+            "y": 16,
+            "width": 3,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "failed-login-attempts-details",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "80f9480f",
+                  "fields": [
+                    {
+                      "name": "event_date_kst",
+                      "expression": "`event_date_kst`"
+                    },
+                    {
+                      "name": "email",
+                      "expression": "`email`"
+                    },
+                    {
+                      "name": "workspace_name",
+                      "expression": "`workspace_name`"
+                    },
+                    {
+                      "name": "action_name",
+                      "expression": "`action_name`"
+                    },
+                    {
+                      "name": "num_failed_logins",
+                      "expression": "`num_failed_logins`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 1,
+              "widgetType": "table",
+              "encodings": {
+                "columns": [
+                  {
+                    "fieldName": "event_date_kst",
+                    "dateTimeFormat": "YYYY/MM/DD",
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "imageUrlTemplate": "{{ @ }}",
+                    "imageTitleTemplate": "{{ @ }}",
+                    "imageWidth": "",
+                    "imageHeight": "",
+                    "linkUrlTemplate": "{{ @ }}",
+                    "linkTextTemplate": "{{ @ }}",
+                    "linkTitleTemplate": "{{ @ }}",
+                    "linkOpenInNewTab": true,
+                    "type": "date",
+                    "displayAs": "datetime",
+                    "visible": true,
+                    "order": 100000,
+                    "title": "event_date_kst",
+                    "allowSearch": false,
+                    "alignContent": "right",
+                    "allowHTML": false,
+                    "highlightLinks": false,
+                    "useMonospaceFont": false,
+                    "preserveWhitespace": false
+                  },
+                  {
+                    "fieldName": "email",
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "imageUrlTemplate": "{{ @ }}",
+                    "imageTitleTemplate": "{{ @ }}",
+                    "imageWidth": "",
+                    "imageHeight": "",
+                    "linkUrlTemplate": "{{ @ }}",
+                    "linkTextTemplate": "{{ @ }}",
+                    "linkTitleTemplate": "{{ @ }}",
+                    "linkOpenInNewTab": true,
+                    "type": "string",
+                    "displayAs": "string",
+                    "visible": true,
+                    "order": 100001,
+                    "title": "email",
+                    "allowSearch": false,
+                    "alignContent": "left",
+                    "allowHTML": false,
+                    "highlightLinks": false,
+                    "useMonospaceFont": false,
+                    "preserveWhitespace": false
+                  },
+                  {
+                    "fieldName": "workspace_name",
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "imageUrlTemplate": "{{ @ }}",
+                    "imageTitleTemplate": "{{ @ }}",
+                    "imageWidth": "",
+                    "imageHeight": "",
+                    "linkUrlTemplate": "{{ @ }}",
+                    "linkTextTemplate": "{{ @ }}",
+                    "linkTitleTemplate": "{{ @ }}",
+                    "linkOpenInNewTab": true,
+                    "type": "string",
+                    "displayAs": "string",
+                    "visible": true,
+                    "order": 100003,
+                    "title": "workspace_name",
+                    "allowSearch": false,
+                    "alignContent": "left",
+                    "allowHTML": false,
+                    "highlightLinks": false,
+                    "useMonospaceFont": false,
+                    "preserveWhitespace": false
+                  },
+                  {
+                    "fieldName": "action_name",
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "imageUrlTemplate": "{{ @ }}",
+                    "imageTitleTemplate": "{{ @ }}",
+                    "imageWidth": "",
+                    "imageHeight": "",
+                    "linkUrlTemplate": "{{ @ }}",
+                    "linkTextTemplate": "{{ @ }}",
+                    "linkTitleTemplate": "{{ @ }}",
+                    "linkOpenInNewTab": true,
+                    "type": "string",
+                    "displayAs": "string",
+                    "visible": true,
+                    "order": 100004,
+                    "title": "action_name",
+                    "allowSearch": false,
+                    "alignContent": "left",
+                    "allowHTML": false,
+                    "highlightLinks": false,
+                    "useMonospaceFont": false,
+                    "preserveWhitespace": false
+                  },
+                  {
+                    "fieldName": "num_failed_logins",
+                    "numberFormat": "0",
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "imageUrlTemplate": "{{ @ }}",
+                    "imageTitleTemplate": "{{ @ }}",
+                    "imageWidth": "",
+                    "imageHeight": "",
+                    "linkUrlTemplate": "{{ @ }}",
+                    "linkTextTemplate": "{{ @ }}",
+                    "linkTitleTemplate": "{{ @ }}",
+                    "linkOpenInNewTab": true,
+                    "type": "integer",
+                    "displayAs": "number",
+                    "visible": true,
+                    "order": 100005,
+                    "title": "num_failed_logins",
+                    "allowSearch": false,
+                    "alignContent": "right",
+                    "allowHTML": false,
+                    "highlightLinks": false,
+                    "useMonospaceFont": false,
+                    "preserveWhitespace": false
+                  }
+                ]
+              },
+              "invisibleColumns": [
+                {
+                  "booleanValues": [
+                    "false",
+                    "true"
+                  ],
+                  "imageUrlTemplate": "{{ @ }}",
+                  "imageTitleTemplate": "{{ @ }}",
+                  "imageWidth": "",
+                  "imageHeight": "",
+                  "linkUrlTemplate": "{{ @ }}",
+                  "linkTextTemplate": "{{ @ }}",
+                  "linkTitleTemplate": "{{ @ }}",
+                  "linkOpenInNewTab": true,
+                  "name": "workspace_id",
+                  "type": "string",
+                  "displayAs": "string",
+                  "order": 100002,
+                  "title": "workspace_id",
+                  "allowSearch": false,
+                  "alignContent": "left",
+                  "allowHTML": false,
+                  "highlightLinks": false,
+                  "useMonospaceFont": false,
+                  "preserveWhitespace": false
+                }
+              ],
+              "allowHTMLByDefault": false,
+              "itemsPerPage": 25,
+              "paginationSize": "default",
+              "condensed": true,
+              "withRowNumber": false,
+              "frame": {
+                "showTitle": true,
+                "title": "실패한 로그인 시도 세부사항 (Failed Login Attempts in the details)"
+              }
+            }
+          },
+          "position": {
+            "x": 3,
+            "y": 22,
+            "width": 3,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "downloads-in-the-details",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "1229279a",
+                  "fields": [
+                    {
+                      "name": "event_date_kst",
+                      "expression": "`event_date_kst`"
+                    },
+                    {
+                      "name": "email",
+                      "expression": "`email`"
+                    },
+                    {
+                      "name": "workspace_name",
+                      "expression": "`workspace_name`"
+                    },
+                    {
+                      "name": "action_name",
+                      "expression": "`action_name`"
+                    },
+                    {
+                      "name": "number_of_downloads",
+                      "expression": "`number_of_downloads`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 1,
+              "widgetType": "table",
+              "encodings": {
+                "columns": [
+                  {
+                    "fieldName": "event_date_kst",
+                    "dateTimeFormat": "YYYY/MM/DD",
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "imageUrlTemplate": "{{ @ }}",
+                    "imageTitleTemplate": "{{ @ }}",
+                    "imageWidth": "",
+                    "imageHeight": "",
+                    "linkUrlTemplate": "{{ @ }}",
+                    "linkTextTemplate": "{{ @ }}",
+                    "linkTitleTemplate": "{{ @ }}",
+                    "linkOpenInNewTab": true,
+                    "type": "date",
+                    "displayAs": "datetime",
+                    "visible": true,
+                    "order": 100000,
+                    "title": "event_date_kst",
+                    "allowSearch": false,
+                    "alignContent": "right",
+                    "allowHTML": false,
+                    "highlightLinks": false,
+                    "useMonospaceFont": false,
+                    "preserveWhitespace": false
+                  },
+                  {
+                    "fieldName": "email",
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "imageUrlTemplate": "{{ @ }}",
+                    "imageTitleTemplate": "{{ @ }}",
+                    "imageWidth": "",
+                    "imageHeight": "",
+                    "linkUrlTemplate": "{{ @ }}",
+                    "linkTextTemplate": "{{ @ }}",
+                    "linkTitleTemplate": "{{ @ }}",
+                    "linkOpenInNewTab": true,
+                    "type": "string",
+                    "displayAs": "string",
+                    "visible": true,
+                    "order": 100001,
+                    "title": "email",
+                    "allowSearch": false,
+                    "alignContent": "left",
+                    "allowHTML": false,
+                    "highlightLinks": false,
+                    "useMonospaceFont": false,
+                    "preserveWhitespace": false
+                  },
+                  {
+                    "fieldName": "workspace_name",
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "imageUrlTemplate": "{{ @ }}",
+                    "imageTitleTemplate": "{{ @ }}",
+                    "imageWidth": "",
+                    "imageHeight": "",
+                    "linkUrlTemplate": "{{ @ }}",
+                    "linkTextTemplate": "{{ @ }}",
+                    "linkTitleTemplate": "{{ @ }}",
+                    "linkOpenInNewTab": true,
+                    "type": "string",
+                    "displayAs": "string",
+                    "visible": true,
+                    "order": 100003,
+                    "title": "workspace_name",
+                    "allowSearch": false,
+                    "alignContent": "left",
+                    "allowHTML": false,
+                    "highlightLinks": false,
+                    "useMonospaceFont": false,
+                    "preserveWhitespace": false
+                  },
+                  {
+                    "fieldName": "action_name",
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "imageUrlTemplate": "{{ @ }}",
+                    "imageTitleTemplate": "{{ @ }}",
+                    "imageWidth": "",
+                    "imageHeight": "",
+                    "linkUrlTemplate": "{{ @ }}",
+                    "linkTextTemplate": "{{ @ }}",
+                    "linkTitleTemplate": "{{ @ }}",
+                    "linkOpenInNewTab": true,
+                    "type": "string",
+                    "displayAs": "string",
+                    "visible": true,
+                    "order": 100004,
+                    "title": "action_name",
+                    "allowSearch": false,
+                    "alignContent": "left",
+                    "allowHTML": false,
+                    "highlightLinks": false,
+                    "useMonospaceFont": false,
+                    "preserveWhitespace": false
+                  },
+                  {
+                    "fieldName": "number_of_downloads",
+                    "numberFormat": "0",
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "imageUrlTemplate": "{{ @ }}",
+                    "imageTitleTemplate": "{{ @ }}",
+                    "imageWidth": "",
+                    "imageHeight": "",
+                    "linkUrlTemplate": "{{ @ }}",
+                    "linkTextTemplate": "{{ @ }}",
+                    "linkTitleTemplate": "{{ @ }}",
+                    "linkOpenInNewTab": true,
+                    "type": "integer",
+                    "displayAs": "number",
+                    "visible": true,
+                    "order": 100005,
+                    "title": "number_of_downloads",
+                    "allowSearch": false,
+                    "alignContent": "right",
+                    "allowHTML": false,
+                    "highlightLinks": false,
+                    "useMonospaceFont": false,
+                    "preserveWhitespace": false
+                  }
+                ]
+              },
+              "invisibleColumns": [
+                {
+                  "booleanValues": [
+                    "false",
+                    "true"
+                  ],
+                  "imageUrlTemplate": "{{ @ }}",
+                  "imageTitleTemplate": "{{ @ }}",
+                  "imageWidth": "",
+                  "imageHeight": "",
+                  "linkUrlTemplate": "{{ @ }}",
+                  "linkTextTemplate": "{{ @ }}",
+                  "linkTitleTemplate": "{{ @ }}",
+                  "linkOpenInNewTab": true,
+                  "name": "workspace_id",
+                  "type": "string",
+                  "displayAs": "string",
+                  "order": 100002,
+                  "title": "workspace_id",
+                  "allowSearch": false,
+                  "alignContent": "left",
+                  "allowHTML": false,
+                  "highlightLinks": false,
+                  "useMonospaceFont": false,
+                  "preserveWhitespace": false
+                }
+              ],
+              "allowHTMLByDefault": false,
+              "itemsPerPage": 25,
+              "paginationSize": "default",
+              "condensed": true,
+              "withRowNumber": false,
+              "frame": {
+                "showTitle": true,
+                "title": "다운로드 세부사항 (Downloads in the details)"
+              }
+            }
+          },
+          "position": {
+            "x": 3,
+            "y": 34,
+            "width": 3,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "ip-access-list-fairures-details",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "2d71cd61",
+                  "fields": [
+                    {
+                      "name": "event_date_kst",
+                      "expression": "`event_date_kst`"
+                    },
+                    {
+                      "name": "workspace_name",
+                      "expression": "`workspace_name`"
+                    },
+                    {
+                      "name": "source_ip_address",
+                      "expression": "`source_ip_address`"
+                    },
+                    {
+                      "name": "number_of_failures",
+                      "expression": "`number_of_failures`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 1,
+              "widgetType": "table",
+              "encodings": {
+                "columns": [
+                  {
+                    "fieldName": "event_date_kst",
+                    "dateTimeFormat": "YYYY/MM/DD",
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "imageUrlTemplate": "{{ @ }}",
+                    "imageTitleTemplate": "{{ @ }}",
+                    "imageWidth": "",
+                    "imageHeight": "",
+                    "linkUrlTemplate": "{{ @ }}",
+                    "linkTextTemplate": "{{ @ }}",
+                    "linkTitleTemplate": "{{ @ }}",
+                    "linkOpenInNewTab": true,
+                    "type": "date",
+                    "displayAs": "datetime",
+                    "visible": true,
+                    "order": 100000,
+                    "title": "event_date_kst",
+                    "allowSearch": false,
+                    "alignContent": "right",
+                    "allowHTML": false,
+                    "highlightLinks": false,
+                    "useMonospaceFont": false,
+                    "preserveWhitespace": false
+                  },
+                  {
+                    "fieldName": "workspace_name",
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "imageUrlTemplate": "{{ @ }}",
+                    "imageTitleTemplate": "{{ @ }}",
+                    "imageWidth": "",
+                    "imageHeight": "",
+                    "linkUrlTemplate": "{{ @ }}",
+                    "linkTextTemplate": "{{ @ }}",
+                    "linkTitleTemplate": "{{ @ }}",
+                    "linkOpenInNewTab": true,
+                    "type": "string",
+                    "displayAs": "string",
+                    "visible": true,
+                    "order": 100002,
+                    "title": "workspace_name",
+                    "allowSearch": false,
+                    "alignContent": "left",
+                    "allowHTML": false,
+                    "highlightLinks": false,
+                    "useMonospaceFont": false,
+                    "preserveWhitespace": false
+                  },
+                  {
+                    "fieldName": "source_ip_address",
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "imageUrlTemplate": "{{ @ }}",
+                    "imageTitleTemplate": "{{ @ }}",
+                    "imageWidth": "",
+                    "imageHeight": "",
+                    "linkUrlTemplate": "{{ @ }}",
+                    "linkTextTemplate": "{{ @ }}",
+                    "linkTitleTemplate": "{{ @ }}",
+                    "linkOpenInNewTab": true,
+                    "type": "string",
+                    "displayAs": "string",
+                    "visible": true,
+                    "order": 100003,
+                    "title": "source_ip_address",
+                    "allowSearch": false,
+                    "alignContent": "left",
+                    "allowHTML": false,
+                    "highlightLinks": false,
+                    "useMonospaceFont": false,
+                    "preserveWhitespace": false
+                  },
+                  {
+                    "fieldName": "number_of_failures",
+                    "numberFormat": "0",
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "imageUrlTemplate": "{{ @ }}",
+                    "imageTitleTemplate": "{{ @ }}",
+                    "imageWidth": "",
+                    "imageHeight": "",
+                    "linkUrlTemplate": "{{ @ }}",
+                    "linkTextTemplate": "{{ @ }}",
+                    "linkTitleTemplate": "{{ @ }}",
+                    "linkOpenInNewTab": true,
+                    "type": "integer",
+                    "displayAs": "number",
+                    "visible": true,
+                    "order": 100004,
+                    "title": "number_of_failures",
+                    "allowSearch": false,
+                    "alignContent": "right",
+                    "allowHTML": false,
+                    "highlightLinks": false,
+                    "useMonospaceFont": false,
+                    "preserveWhitespace": false
+                  }
+                ]
+              },
+              "invisibleColumns": [
+                {
+                  "booleanValues": [
+                    "false",
+                    "true"
+                  ],
+                  "imageUrlTemplate": "{{ @ }}",
+                  "imageTitleTemplate": "{{ @ }}",
+                  "imageWidth": "",
+                  "imageHeight": "",
+                  "linkUrlTemplate": "{{ @ }}",
+                  "linkTextTemplate": "{{ @ }}",
+                  "linkTitleTemplate": "{{ @ }}",
+                  "linkOpenInNewTab": true,
+                  "name": "workspace_id",
+                  "type": "string",
+                  "displayAs": "string",
+                  "order": 100001,
+                  "title": "workspace_id",
+                  "allowSearch": false,
+                  "alignContent": "left",
+                  "allowHTML": false,
+                  "highlightLinks": false,
+                  "useMonospaceFont": false,
+                  "preserveWhitespace": false
+                }
+              ],
+              "allowHTMLByDefault": false,
+              "itemsPerPage": 25,
+              "paginationSize": "default",
+              "condensed": true,
+              "withRowNumber": false,
+              "frame": {
+                "showTitle": true,
+                "title": "IP 접근 리스트 실패 세부사항 (IP Access List Failures in the details)"
+              }
+            }
+          },
+          "position": {
+            "x": 3,
+            "y": 28,
+            "width": 3,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "admin-yujeoro-ui-byeongyeong-sebusanghwang",
+            "queries": [
+              {
+                "name": "main_query",
+                "query": {
+                  "datasetName": "b5bb53b8",
+                  "fields": [
+                    {
+                      "name": "event_time_kst",
+                      "expression": "`event_time_kst`"
+                    },
+                    {
+                      "name": "workspace_name",
+                      "expression": "`workspace_name`"
+                    },
+                    {
+                      "name": "email",
+                      "expression": "`email`"
+                    },
+                    {
+                      "name": "account_or_workspace",
+                      "expression": "`account_or_workspace`"
+                    },
+                    {
+                      "name": "action_name",
+                      "expression": "`action_name`"
+                    },
+                    {
+                      "name": "targetUserName",
+                      "expression": "`targetUserName`"
+                    },
+                    {
+                      "name": "targetGroupName",
+                      "expression": "`targetGroupName`"
+                    }
+                  ],
+                  "disaggregated": true
+                }
+              }
+            ],
+            "spec": {
+              "version": 1,
+              "widgetType": "table",
+              "encodings": {
+                "columns": [
+                  {
+                    "fieldName": "event_time_kst",
+                    "dateTimeFormat": "YYYY/MM/DD HH:mm:ss.SSS",
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "imageUrlTemplate": "{{ @ }}",
+                    "imageTitleTemplate": "{{ @ }}",
+                    "imageWidth": "",
+                    "imageHeight": "",
+                    "linkUrlTemplate": "{{ @ }}",
+                    "linkTextTemplate": "{{ @ }}",
+                    "linkTitleTemplate": "{{ @ }}",
+                    "linkOpenInNewTab": true,
+                    "type": "datetime",
+                    "displayAs": "datetime",
+                    "visible": true,
+                    "order": 100000,
+                    "title": "event_time_kst",
+                    "allowSearch": false,
+                    "alignContent": "right",
+                    "allowHTML": false,
+                    "highlightLinks": false,
+                    "useMonospaceFont": false,
+                    "preserveWhitespace": false
+                  },
+                  {
+                    "fieldName": "workspace_name",
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "imageUrlTemplate": "{{ @ }}",
+                    "imageTitleTemplate": "{{ @ }}",
+                    "imageWidth": "",
+                    "imageHeight": "",
+                    "linkUrlTemplate": "{{ @ }}",
+                    "linkTextTemplate": "{{ @ }}",
+                    "linkTitleTemplate": "{{ @ }}",
+                    "linkOpenInNewTab": true,
+                    "type": "string",
+                    "displayAs": "string",
+                    "visible": true,
+                    "order": 100002,
+                    "title": "workspace_name",
+                    "allowSearch": false,
+                    "alignContent": "left",
+                    "allowHTML": false,
+                    "highlightLinks": false,
+                    "useMonospaceFont": false,
+                    "preserveWhitespace": false
+                  },
+                  {
+                    "fieldName": "email",
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "imageUrlTemplate": "{{ @ }}",
+                    "imageTitleTemplate": "{{ @ }}",
+                    "imageWidth": "",
+                    "imageHeight": "",
+                    "linkUrlTemplate": "{{ @ }}",
+                    "linkTextTemplate": "{{ @ }}",
+                    "linkTitleTemplate": "{{ @ }}",
+                    "linkOpenInNewTab": true,
+                    "type": "string",
+                    "displayAs": "string",
+                    "visible": true,
+                    "order": 100003,
+                    "title": "email",
+                    "allowSearch": false,
+                    "alignContent": "left",
+                    "allowHTML": false,
+                    "highlightLinks": false,
+                    "useMonospaceFont": false,
+                    "preserveWhitespace": false
+                  },
+                  {
+                    "fieldName": "account_or_workspace",
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "imageUrlTemplate": "{{ @ }}",
+                    "imageTitleTemplate": "{{ @ }}",
+                    "imageWidth": "",
+                    "imageHeight": "",
+                    "linkUrlTemplate": "{{ @ }}",
+                    "linkTextTemplate": "{{ @ }}",
+                    "linkTitleTemplate": "{{ @ }}",
+                    "linkOpenInNewTab": true,
+                    "type": "string",
+                    "displayAs": "string",
+                    "visible": true,
+                    "order": 100004,
+                    "title": "account_or_workspace",
+                    "allowSearch": false,
+                    "alignContent": "left",
+                    "allowHTML": false,
+                    "highlightLinks": false,
+                    "useMonospaceFont": false,
+                    "preserveWhitespace": false
+                  },
+                  {
+                    "fieldName": "action_name",
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "imageUrlTemplate": "{{ @ }}",
+                    "imageTitleTemplate": "{{ @ }}",
+                    "imageWidth": "",
+                    "imageHeight": "",
+                    "linkUrlTemplate": "{{ @ }}",
+                    "linkTextTemplate": "{{ @ }}",
+                    "linkTitleTemplate": "{{ @ }}",
+                    "linkOpenInNewTab": true,
+                    "type": "string",
+                    "displayAs": "string",
+                    "visible": true,
+                    "order": 100005,
+                    "title": "action_name",
+                    "allowSearch": false,
+                    "alignContent": "left",
+                    "allowHTML": false,
+                    "highlightLinks": false,
+                    "useMonospaceFont": false,
+                    "preserveWhitespace": false
+                  },
+                  {
+                    "fieldName": "targetUserName",
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "imageUrlTemplate": "{{ @ }}",
+                    "imageTitleTemplate": "{{ @ }}",
+                    "imageWidth": "",
+                    "imageHeight": "",
+                    "linkUrlTemplate": "{{ @ }}",
+                    "linkTextTemplate": "{{ @ }}",
+                    "linkTitleTemplate": "{{ @ }}",
+                    "linkOpenInNewTab": true,
+                    "type": "string",
+                    "displayAs": "string",
+                    "visible": true,
+                    "order": 100006,
+                    "title": "targetUserName",
+                    "allowSearch": false,
+                    "alignContent": "left",
+                    "allowHTML": false,
+                    "highlightLinks": false,
+                    "useMonospaceFont": false,
+                    "preserveWhitespace": false
+                  },
+                  {
+                    "fieldName": "targetGroupName",
+                    "booleanValues": [
+                      "false",
+                      "true"
+                    ],
+                    "imageUrlTemplate": "{{ @ }}",
+                    "imageTitleTemplate": "{{ @ }}",
+                    "imageWidth": "",
+                    "imageHeight": "",
+                    "linkUrlTemplate": "{{ @ }}",
+                    "linkTextTemplate": "{{ @ }}",
+                    "linkTitleTemplate": "{{ @ }}",
+                    "linkOpenInNewTab": true,
+                    "type": "string",
+                    "displayAs": "string",
+                    "visible": true,
+                    "order": 100007,
+                    "title": "targetGroupName",
+                    "allowSearch": false,
+                    "alignContent": "left",
+                    "allowHTML": false,
+                    "highlightLinks": false,
+                    "useMonospaceFont": false,
+                    "preserveWhitespace": false
+                  }
+                ]
+              },
+              "invisibleColumns": [
+                {
+                  "booleanValues": [
+                    "false",
+                    "true"
+                  ],
+                  "imageUrlTemplate": "{{ @ }}",
+                  "imageTitleTemplate": "{{ @ }}",
+                  "imageWidth": "",
+                  "imageHeight": "",
+                  "linkUrlTemplate": "{{ @ }}",
+                  "linkTextTemplate": "{{ @ }}",
+                  "linkTitleTemplate": "{{ @ }}",
+                  "linkOpenInNewTab": true,
+                  "name": "workspace_id",
+                  "type": "string",
+                  "displayAs": "string",
+                  "order": 100001,
+                  "title": "workspace_id",
+                  "allowSearch": false,
+                  "alignContent": "left",
+                  "allowHTML": false,
+                  "highlightLinks": false,
+                  "useMonospaceFont": false,
+                  "preserveWhitespace": false
+                },
+                {
+                  "numberFormat": "0",
+                  "booleanValues": [
+                    "false",
+                    "true"
+                  ],
+                  "imageUrlTemplate": "{{ @ }}",
+                  "imageTitleTemplate": "{{ @ }}",
+                  "imageWidth": "",
+                  "imageHeight": "",
+                  "linkUrlTemplate": "{{ @ }}",
+                  "linkTextTemplate": "{{ @ }}",
+                  "linkTitleTemplate": "{{ @ }}",
+                  "linkOpenInNewTab": true,
+                  "name": "total",
+                  "type": "integer",
+                  "displayAs": "number",
+                  "order": 100008,
+                  "title": "total",
+                  "allowSearch": false,
+                  "alignContent": "right",
+                  "allowHTML": false,
+                  "highlightLinks": false,
+                  "useMonospaceFont": false,
+                  "preserveWhitespace": false
+                }
+              ],
+              "allowHTMLByDefault": false,
+              "itemsPerPage": 25,
+              "paginationSize": "default",
+              "condensed": true,
+              "withRowNumber": false,
+              "frame": {
+                "showTitle": true,
+                "title": "Admin 유저로의 변경 세부사항"
+              }
+            }
+          },
+          "position": {
+            "x": 3,
+            "y": 10,
+            "width": 3,
+            "height": 6
+          }
+        },
+        {
+          "widget": {
+            "name": "065c9f88",
+            "multilineTextboxSpec": {
+              "lines": [
+                "## Account & Workspace Access\n",
+                "\n",
+                "여기에 있는 모든 내용이 누군가의 공격이 아님을 유의해주십시오. (Please note that everything here is NOT attack from someone.)\n",
+                "\n",
+                "1. 어카운트 설정 변경 - 데이터브릭스 어카운트 레벨의 변경입니다. (Account Setting change - This is Databricks Account level changes)\n",
+                "2. Admin 유저로의 변경 - Admin으로의 변경입니다. (Change to Admin - This is change for users to be Admin)\n",
+                "3. 워크스페이스 설정 변경 - 데이터브릭스 워크스페이스 레벨의 변경입니다. (Workspace Configuration change - This is Databricks Workspace Level changes)\n",
+                "4. 실패한 로그인 시도 - 일별 실패한 로그인 기록입니다. (Failed Login Attempts - This is failed login per day)\n",
+                "5. IP 접근 리스트 실패 - IP 접근 리스트에 등록되어 있지 않아, 접근이 실패된 IP 목록입니다. (IP Access List Failures - This is failed Access from IP which is not in IP access list per day)\n",
+                "6. 다운로드 - 일별 다운로드 활동입니다. (Download - This is download activity per day)"
+              ]
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 6,
+            "height": 4
+          }
+        }
+      ],
+      "pageType": "PAGE_TYPE_CANVAS"
+    },
+    {
+      "name": "c02bce86",
+      "displayName": "Global Filters",
+      "layout": [
+        {
+          "widget": {
+            "name": "duration",
+            "queries": [
+              {
+                "name": "dashboards/01f0cf34bf081d11893a4334dd49752f/datasets/01f0cf34bf0915d685e729115a84042a_window_start_kst",
+                "query": {
+                  "datasetName": "17dda088",
+                  "fields": [
+                    {
+                      "name": "window_start_kst",
+                      "expression": "`window_start_kst`"
+                    },
+                    {
+                      "name": "window_start_kst_associativity",
+                      "expression": "COUNT_IF(`associative_filter_predicate_group`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "dashboards/01f0cf34bf081d11893a4334dd49752f/datasets/01f0cf7b147214508df21a5ed13ca7be_event_date_kst",
+                "query": {
+                  "datasetName": "a005dbd1",
+                  "fields": [
+                    {
+                      "name": "event_date_kst",
+                      "expression": "`event_date_kst`"
+                    },
+                    {
+                      "name": "event_date_kst_associativity",
+                      "expression": "COUNT_IF(`associative_filter_predicate_group`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "dashboards/01f0cf34bf081d11893a4334dd49752f/datasets/01f0cf34bf0915e09d196c5ffa57e157_event_date_kst",
+                "query": {
+                  "datasetName": "2934c03a",
+                  "fields": [
+                    {
+                      "name": "event_date_kst",
+                      "expression": "`event_date_kst`"
+                    },
+                    {
+                      "name": "event_date_kst_associativity",
+                      "expression": "COUNT_IF(`associative_filter_predicate_group`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "dashboards/01f0cf34bf081d11893a4334dd49752f/datasets/01f0cf34bf0915f0a8a4f8474c79d708_event_time_kst",
+                "query": {
+                  "datasetName": "c745d73b",
+                  "fields": [
+                    {
+                      "name": "event_time_kst",
+                      "expression": "`event_time_kst`"
+                    },
+                    {
+                      "name": "event_time_kst_associativity",
+                      "expression": "COUNT_IF(`associative_filter_predicate_group`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "dashboards/01f0cf34bf081d11893a4334dd49752f/datasets/01f0cf34bf0915f9898942ebf3b98ce0_event_time_kst",
+                "query": {
+                  "datasetName": "b5bb53b8",
+                  "fields": [
+                    {
+                      "name": "event_time_kst",
+                      "expression": "`event_time_kst`"
+                    },
+                    {
+                      "name": "event_time_kst_associativity",
+                      "expression": "COUNT_IF(`associative_filter_predicate_group`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "dashboards/01f0cf34bf081d11893a4334dd49752f/datasets/01f0cf34bf0916028a46f82a0e87c3b5_event_time_kst",
+                "query": {
+                  "datasetName": "ac4c6bb2",
+                  "fields": [
+                    {
+                      "name": "event_time_kst",
+                      "expression": "`event_time_kst`"
+                    },
+                    {
+                      "name": "event_time_kst_associativity",
+                      "expression": "COUNT_IF(`associative_filter_predicate_group`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "dashboards/01f0cf34bf081d11893a4334dd49752f/datasets/01f0cf34bf09160c9be65abff7695357_event_date_kst",
+                "query": {
+                  "datasetName": "1229279a",
+                  "fields": [
+                    {
+                      "name": "event_date_kst",
+                      "expression": "`event_date_kst`"
+                    },
+                    {
+                      "name": "event_date_kst_associativity",
+                      "expression": "COUNT_IF(`associative_filter_predicate_group`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "dashboards/01f0cf34bf081d11893a4334dd49752f/datasets/01f0cf34bf09161596d15d90d2f5f8a6_event_time_kst",
+                "query": {
+                  "datasetName": "598d5b86",
+                  "fields": [
+                    {
+                      "name": "event_time_kst",
+                      "expression": "`event_time_kst`"
+                    },
+                    {
+                      "name": "event_time_kst_associativity",
+                      "expression": "COUNT_IF(`associative_filter_predicate_group`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "dashboards/01f0cf34bf081d11893a4334dd49752f/datasets/01f0cf34bf09161e9b16e30779df49ae_event_date_kst",
+                "query": {
+                  "datasetName": "80f9480f",
+                  "fields": [
+                    {
+                      "name": "event_date_kst",
+                      "expression": "`event_date_kst`"
+                    },
+                    {
+                      "name": "event_date_kst_associativity",
+                      "expression": "COUNT_IF(`associative_filter_predicate_group`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "dashboards/01f0cf34bf081d11893a4334dd49752f/datasets/01f0cf34bf091627a43ce74c0bd4f663_event_date_kst",
+                "query": {
+                  "datasetName": "2d71cd61",
+                  "fields": [
+                    {
+                      "name": "event_date_kst",
+                      "expression": "`event_date_kst`"
+                    },
+                    {
+                      "name": "event_date_kst_associativity",
+                      "expression": "COUNT_IF(`associative_filter_predicate_group`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "dashboards/01f0cf34bf081d11893a4334dd49752f/datasets/01f0cf34bf0916309d1b7be36aee2c79_event_date_kst",
+                "query": {
+                  "datasetName": "7b003511",
+                  "fields": [
+                    {
+                      "name": "event_date_kst",
+                      "expression": "`event_date_kst`"
+                    },
+                    {
+                      "name": "event_date_kst_associativity",
+                      "expression": "COUNT_IF(`associative_filter_predicate_group`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "dashboards/01f0cf34bf081d11893a4334dd49752f/datasets/01f0cf34bf091639937837b04b0e6db1_window_start_kst",
+                "query": {
+                  "datasetName": "6ec2921b",
+                  "fields": [
+                    {
+                      "name": "window_start_kst",
+                      "expression": "`window_start_kst`"
+                    },
+                    {
+                      "name": "window_start_kst_associativity",
+                      "expression": "COUNT_IF(`associative_filter_predicate_group`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "dashboards/01f0cf34bf081d11893a4334dd49752f/datasets/01f0cf34bf091574822643d592090ad2_window_start_kst",
+                "query": {
+                  "datasetName": "df892e2a",
+                  "fields": [
+                    {
+                      "name": "window_start_kst",
+                      "expression": "`window_start_kst`"
+                    },
+                    {
+                      "name": "window_start_kst_associativity",
+                      "expression": "COUNT_IF(`associative_filter_predicate_group`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "dashboards/01f0cf34bf081d11893a4334dd49752f/datasets/01f0cf34bf0915c19c9cf8dfc85642e6_window_start_kst",
+                "query": {
+                  "datasetName": "de8e61c2",
+                  "fields": [
+                    {
+                      "name": "window_start_kst",
+                      "expression": "`window_start_kst`"
+                    },
+                    {
+                      "name": "window_start_kst_associativity",
+                      "expression": "COUNT_IF(`associative_filter_predicate_group`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-date-range-picker",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "window_start_kst",
+                    "queryName": "dashboards/01f0cf34bf081d11893a4334dd49752f/datasets/01f0cf34bf0915d685e729115a84042a_window_start_kst"
+                  },
+                  {
+                    "fieldName": "event_date_kst",
+                    "queryName": "dashboards/01f0cf34bf081d11893a4334dd49752f/datasets/01f0cf7b147214508df21a5ed13ca7be_event_date_kst"
+                  },
+                  {
+                    "fieldName": "event_date_kst",
+                    "queryName": "dashboards/01f0cf34bf081d11893a4334dd49752f/datasets/01f0cf34bf0915e09d196c5ffa57e157_event_date_kst"
+                  },
+                  {
+                    "fieldName": "event_time_kst",
+                    "queryName": "dashboards/01f0cf34bf081d11893a4334dd49752f/datasets/01f0cf34bf0915f0a8a4f8474c79d708_event_time_kst"
+                  },
+                  {
+                    "fieldName": "event_time_kst",
+                    "queryName": "dashboards/01f0cf34bf081d11893a4334dd49752f/datasets/01f0cf34bf0915f9898942ebf3b98ce0_event_time_kst"
+                  },
+                  {
+                    "fieldName": "event_time_kst",
+                    "queryName": "dashboards/01f0cf34bf081d11893a4334dd49752f/datasets/01f0cf34bf0916028a46f82a0e87c3b5_event_time_kst"
+                  },
+                  {
+                    "fieldName": "event_date_kst",
+                    "queryName": "dashboards/01f0cf34bf081d11893a4334dd49752f/datasets/01f0cf34bf09160c9be65abff7695357_event_date_kst"
+                  },
+                  {
+                    "fieldName": "event_time_kst",
+                    "queryName": "dashboards/01f0cf34bf081d11893a4334dd49752f/datasets/01f0cf34bf09161596d15d90d2f5f8a6_event_time_kst"
+                  },
+                  {
+                    "fieldName": "event_date_kst",
+                    "queryName": "dashboards/01f0cf34bf081d11893a4334dd49752f/datasets/01f0cf34bf09161e9b16e30779df49ae_event_date_kst"
+                  },
+                  {
+                    "fieldName": "event_date_kst",
+                    "queryName": "dashboards/01f0cf34bf081d11893a4334dd49752f/datasets/01f0cf34bf091627a43ce74c0bd4f663_event_date_kst"
+                  },
+                  {
+                    "fieldName": "event_date_kst",
+                    "queryName": "dashboards/01f0cf34bf081d11893a4334dd49752f/datasets/01f0cf34bf0916309d1b7be36aee2c79_event_date_kst"
+                  },
+                  {
+                    "fieldName": "window_start_kst",
+                    "queryName": "dashboards/01f0cf34bf081d11893a4334dd49752f/datasets/01f0cf34bf091639937837b04b0e6db1_window_start_kst"
+                  },
+                  {
+                    "fieldName": "window_start_kst",
+                    "queryName": "dashboards/01f0cf34bf081d11893a4334dd49752f/datasets/01f0cf34bf091574822643d592090ad2_window_start_kst"
+                  },
+                  {
+                    "fieldName": "window_start_kst",
+                    "queryName": "dashboards/01f0cf34bf081d11893a4334dd49752f/datasets/01f0cf34bf0915c19c9cf8dfc85642e6_window_start_kst"
+                  }
+                ]
+              },
+              "selection": {
+                "defaultSelection": {
+                  "range": {
+                    "dataType": "DATETIME",
+                    "min": {
+                      "value": "now-90d/d"
+                    },
+                    "max": {
+                      "value": "now/d"
+                    }
+                  }
+                }
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Duration"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 1,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "workspace",
+            "queries": [
+              {
+                "name": "dashboards/01f0cf34bf081d11893a4334dd49752f/datasets/01f0cf34bf091574822643d592090ad2_workspace_name",
+                "query": {
+                  "datasetName": "df892e2a",
+                  "fields": [
+                    {
+                      "name": "workspace_name",
+                      "expression": "`workspace_name`"
+                    },
+                    {
+                      "name": "workspace_name_associativity",
+                      "expression": "COUNT_IF(`associative_filter_predicate_group`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "dashboards/01f0cf34bf081d11893a4334dd49752f/datasets/01f0cf34bf0915c19c9cf8dfc85642e6_workspace_name",
+                "query": {
+                  "datasetName": "de8e61c2",
+                  "fields": [
+                    {
+                      "name": "workspace_name",
+                      "expression": "`workspace_name`"
+                    },
+                    {
+                      "name": "workspace_name_associativity",
+                      "expression": "COUNT_IF(`associative_filter_predicate_group`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "dashboards/01f0cf34bf081d11893a4334dd49752f/datasets/01f0cf34bf0915d685e729115a84042a_workspace_name",
+                "query": {
+                  "datasetName": "17dda088",
+                  "fields": [
+                    {
+                      "name": "workspace_name",
+                      "expression": "`workspace_name`"
+                    },
+                    {
+                      "name": "workspace_name_associativity",
+                      "expression": "COUNT_IF(`associative_filter_predicate_group`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "dashboards/01f0cf34bf081d11893a4334dd49752f/datasets/01f0cf7b147214508df21a5ed13ca7be_workspace_name",
+                "query": {
+                  "datasetName": "a005dbd1",
+                  "fields": [
+                    {
+                      "name": "workspace_name",
+                      "expression": "`workspace_name`"
+                    },
+                    {
+                      "name": "workspace_name_associativity",
+                      "expression": "COUNT_IF(`associative_filter_predicate_group`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "dashboards/01f0cf34bf081d11893a4334dd49752f/datasets/01f0cf34bf0915e09d196c5ffa57e157_workspace_name",
+                "query": {
+                  "datasetName": "2934c03a",
+                  "fields": [
+                    {
+                      "name": "workspace_name",
+                      "expression": "`workspace_name`"
+                    },
+                    {
+                      "name": "workspace_name_associativity",
+                      "expression": "COUNT_IF(`associative_filter_predicate_group`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "dashboards/01f0cf34bf081d11893a4334dd49752f/datasets/01f0cf34bf0915f9898942ebf3b98ce0_workspace_name",
+                "query": {
+                  "datasetName": "b5bb53b8",
+                  "fields": [
+                    {
+                      "name": "workspace_name",
+                      "expression": "`workspace_name`"
+                    },
+                    {
+                      "name": "workspace_name_associativity",
+                      "expression": "COUNT_IF(`associative_filter_predicate_group`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "dashboards/01f0cf34bf081d11893a4334dd49752f/datasets/01f0cf34bf0916028a46f82a0e87c3b5_workspace_name",
+                "query": {
+                  "datasetName": "ac4c6bb2",
+                  "fields": [
+                    {
+                      "name": "workspace_name",
+                      "expression": "`workspace_name`"
+                    },
+                    {
+                      "name": "workspace_name_associativity",
+                      "expression": "COUNT_IF(`associative_filter_predicate_group`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "dashboards/01f0cf34bf081d11893a4334dd49752f/datasets/01f0cf34bf09160c9be65abff7695357_workspace_name",
+                "query": {
+                  "datasetName": "1229279a",
+                  "fields": [
+                    {
+                      "name": "workspace_name",
+                      "expression": "`workspace_name`"
+                    },
+                    {
+                      "name": "workspace_name_associativity",
+                      "expression": "COUNT_IF(`associative_filter_predicate_group`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "dashboards/01f0cf34bf081d11893a4334dd49752f/datasets/01f0cf34bf09161596d15d90d2f5f8a6_workspace_name",
+                "query": {
+                  "datasetName": "598d5b86",
+                  "fields": [
+                    {
+                      "name": "workspace_name",
+                      "expression": "`workspace_name`"
+                    },
+                    {
+                      "name": "workspace_name_associativity",
+                      "expression": "COUNT_IF(`associative_filter_predicate_group`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "dashboards/01f0cf34bf081d11893a4334dd49752f/datasets/01f0cf34bf09161e9b16e30779df49ae_workspace_name",
+                "query": {
+                  "datasetName": "80f9480f",
+                  "fields": [
+                    {
+                      "name": "workspace_name",
+                      "expression": "`workspace_name`"
+                    },
+                    {
+                      "name": "workspace_name_associativity",
+                      "expression": "COUNT_IF(`associative_filter_predicate_group`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "dashboards/01f0cf34bf081d11893a4334dd49752f/datasets/01f0cf34bf091627a43ce74c0bd4f663_workspace_name",
+                "query": {
+                  "datasetName": "2d71cd61",
+                  "fields": [
+                    {
+                      "name": "workspace_name",
+                      "expression": "`workspace_name`"
+                    },
+                    {
+                      "name": "workspace_name_associativity",
+                      "expression": "COUNT_IF(`associative_filter_predicate_group`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "dashboards/01f0cf34bf081d11893a4334dd49752f/datasets/01f0cf34bf0916309d1b7be36aee2c79_workspace_name",
+                "query": {
+                  "datasetName": "7b003511",
+                  "fields": [
+                    {
+                      "name": "workspace_name",
+                      "expression": "`workspace_name`"
+                    },
+                    {
+                      "name": "workspace_name_associativity",
+                      "expression": "COUNT_IF(`associative_filter_predicate_group`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              },
+              {
+                "name": "dashboards/01f0cf34bf081d11893a4334dd49752f/datasets/01f0cf34bf091639937837b04b0e6db1_workspace_name",
+                "query": {
+                  "datasetName": "6ec2921b",
+                  "fields": [
+                    {
+                      "name": "workspace_name",
+                      "expression": "`workspace_name`"
+                    },
+                    {
+                      "name": "workspace_name_associativity",
+                      "expression": "COUNT_IF(`associative_filter_predicate_group`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "filter-multi-select",
+              "encodings": {
+                "fields": [
+                  {
+                    "fieldName": "workspace_name",
+                    "queryName": "dashboards/01f0cf34bf081d11893a4334dd49752f/datasets/01f0cf34bf091574822643d592090ad2_workspace_name"
+                  },
+                  {
+                    "fieldName": "workspace_name",
+                    "queryName": "dashboards/01f0cf34bf081d11893a4334dd49752f/datasets/01f0cf34bf0915c19c9cf8dfc85642e6_workspace_name"
+                  },
+                  {
+                    "fieldName": "workspace_name",
+                    "queryName": "dashboards/01f0cf34bf081d11893a4334dd49752f/datasets/01f0cf34bf0915d685e729115a84042a_workspace_name"
+                  },
+                  {
+                    "fieldName": "workspace_name",
+                    "queryName": "dashboards/01f0cf34bf081d11893a4334dd49752f/datasets/01f0cf7b147214508df21a5ed13ca7be_workspace_name"
+                  },
+                  {
+                    "fieldName": "workspace_name",
+                    "queryName": "dashboards/01f0cf34bf081d11893a4334dd49752f/datasets/01f0cf34bf0915e09d196c5ffa57e157_workspace_name"
+                  },
+                  {
+                    "fieldName": "workspace_name",
+                    "queryName": "dashboards/01f0cf34bf081d11893a4334dd49752f/datasets/01f0cf34bf0915f9898942ebf3b98ce0_workspace_name"
+                  },
+                  {
+                    "fieldName": "workspace_name",
+                    "queryName": "dashboards/01f0cf34bf081d11893a4334dd49752f/datasets/01f0cf34bf0916028a46f82a0e87c3b5_workspace_name"
+                  },
+                  {
+                    "fieldName": "workspace_name",
+                    "queryName": "dashboards/01f0cf34bf081d11893a4334dd49752f/datasets/01f0cf34bf09160c9be65abff7695357_workspace_name"
+                  },
+                  {
+                    "fieldName": "workspace_name",
+                    "queryName": "dashboards/01f0cf34bf081d11893a4334dd49752f/datasets/01f0cf34bf09161596d15d90d2f5f8a6_workspace_name"
+                  },
+                  {
+                    "fieldName": "workspace_name",
+                    "queryName": "dashboards/01f0cf34bf081d11893a4334dd49752f/datasets/01f0cf34bf09161e9b16e30779df49ae_workspace_name"
+                  },
+                  {
+                    "fieldName": "workspace_name",
+                    "queryName": "dashboards/01f0cf34bf081d11893a4334dd49752f/datasets/01f0cf34bf091627a43ce74c0bd4f663_workspace_name"
+                  },
+                  {
+                    "fieldName": "workspace_name",
+                    "queryName": "dashboards/01f0cf34bf081d11893a4334dd49752f/datasets/01f0cf34bf0916309d1b7be36aee2c79_workspace_name"
+                  },
+                  {
+                    "fieldName": "workspace_name",
+                    "queryName": "dashboards/01f0cf34bf081d11893a4334dd49752f/datasets/01f0cf34bf091639937837b04b0e6db1_workspace_name"
+                  }
+                ]
+              },
+              "frame": {
+                "showTitle": true,
+                "title": "Workspace"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 2,
+            "width": 1,
+            "height": 2
+          }
+        }
+      ],
+      "pageType": "PAGE_TYPE_GLOBAL_FILTERS"
+    }
+  ],
+  "uiSettings": {
+    "theme": {
+      "widgetHeaderAlignment": "ALIGNMENT_UNSPECIFIED"
+    },
+    "genieSpace": {
+      "isEnabled": true,
+      "enablementMode": "ENABLED"
+    },
+    "applyModeEnabled": false
+  }
+}
