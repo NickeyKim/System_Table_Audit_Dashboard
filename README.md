@@ -8,6 +8,8 @@ A Databricks Asset Bundle that deploys a Lakeview dashboard for security auditin
 
 This dashboard provides comprehensive security monitoring by analyzing Databricks audit logs (`system.access.audit`). It detects unauthorized access attempts, suspicious activity patterns, and configuration changes across your workspaces over the last 90 days.
 
+![System Table Audit Dashboard](docs/images/dashboard_screenshot.png)
+
 The dashboard is organized into two main pages:
 
 ### UC & Data Access

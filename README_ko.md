@@ -8,6 +8,8 @@
 
 이 대시보드는 Databricks 감사 로그(`system.access.audit`)를 분석하여 비인가 접근 시도, 의심스러운 활동 패턴, 워크스페이스 설정 변경 등을 포괄적으로 모니터링합니다. 최근 90일간의 데이터를 대상으로 합니다.
 
+![System Table Audit Dashboard](docs/images/dashboard_screenshot.png)
+
 대시보드는 두 개의 주요 페이지로 구성됩니다:
 
 ### UC & Data Access
